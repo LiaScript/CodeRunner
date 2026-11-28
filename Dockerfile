@@ -3,11 +3,9 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.list && \
-    apt-get update
-
-RUN apt-get install -y --no-install-recommends firejail
-
-RUN apt-get install -y --no-install-recommends \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+    firejail \
     apt-utils \
     curl \
     git \
@@ -24,7 +22,6 @@ RUN apt-get install -y --no-install-recommends \
     gcc-12-base \
     g++-12 \
     libstdc++-12-dev \
-    libstdc++-12-doc \
     # Python
     python2.7 \
     # Python3
@@ -77,7 +74,9 @@ RUN apt-get install -y --no-install-recommends \
     # Forth
     gforth \
     # Pascal
-    fpc \
+    # without fpc-source, fp-docs, fp-ide, fp-utils (~300 MB), all units stay
+    fp-compiler fp-units-rtl fp-units-base fp-units-db fp-units-fcl fp-units-fv \
+    fp-units-gfx fp-units-gtk2 fp-units-math fp-units-misc fp-units-multimedia fp-units-net \
     # OCaml
     ocaml \
     # Scheme
@@ -168,14 +167,14 @@ RUN curl -O https://nim-lang.org/choosenim/init.sh -sSf \
     && sh init.sh -y \
     && ln -s /root/.nimble/bin/nim /usr/local/bin/nim \
     && rm init.sh \
-    && rm -rf /root/.choosenim/downloads
+    && rm -rf /root/.choosenim/downloads /root/.choosenim/toolchains/*/doc /root/.choosenim/toolchains/*/tests
 
 ## V-lang
 RUN git clone https://github.com/vlang/v && \
     cd v &&\
     make && \
     ./v symlink && \
-    rm -rf .git
+    rm -rf .git vc
 
 ### Python3
 # Install the latest version of meson
@@ -183,7 +182,7 @@ RUN pip3 install --no-cache-dir --upgrade meson \
     && pip3 install --no-cache-dir \
     matplotlib \
     numpy \
-    opencv-python opencv-contrib-python \
+    opencv-contrib-python \
     pyarrow \
     pandas \
     scipy \
@@ -203,7 +202,9 @@ RUN curl -L -O https://github.com/clojure/brew-install/releases/latest/download/
 ### APL
 RUN curl -O https://www.dyalog.com/uploads/php/download.dyalog.com/download.php?file=19.0/linux_64_19.0.50027_unicode.x86_64.deb \
     && dpkg -i linux_64_19.0.50027_unicode.x86_64.deb \
-    && rm linux_64_19.0.50027_unicode.x86_64.deb
+    && rm linux_64_19.0.50027_unicode.x86_64.deb \
+    && cd /opt/mdyalog/19.0/64/unicode \
+    && rm -rf libcef.so libGLESv2.so libEGL.so libvk_swiftshader.so help locales RIDEapp
 
 ### IO
 # Install dependencies
