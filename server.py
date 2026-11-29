@@ -15,6 +15,7 @@ import coloredlogs
 from websocket_server import WebsocketServer, WebSocketHandler
 import pexpect
 import compiler
+import versions
 from compiler.helper import run_command, prefix, sandboxed, escape_ansi
 import fnmatch
 from socketserver import TCPServer
@@ -410,6 +411,28 @@ class Project:
             file.close()
 
 
+VERSIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "versions.json")
+VERSIONS = None
+
+
+def get_versions():
+    '''
+    Versions of all compilers and interpreters, collected at image build time
+    (versions.json) or, if that file is missing, once on the first request.
+    '''
+
+    global VERSIONS
+
+    if VERSIONS is None:
+        try:
+            with open(VERSIONS_FILE, encoding="utf8") as file:
+                VERSIONS = json.load(file)
+        except (OSError, ValueError):
+            VERSIONS = versions.collect()
+
+    return VERSIONS
+
+
 def new_client(client, x):
     '''
     Called for every client connecting (after handshake)
@@ -480,6 +503,12 @@ def message_received(client, _, message) -> None:
     if "uid" not in message:
         logging.warning("received message without uid => %s", json.dumps(message, indent=2))
 
+        return
+
+    # answered directly, without creating a project and its temporary folder
+    if "versions" in message:
+        server.send_message(client, json.dumps(
+            {"ok": True, "service": "versions", "uid": message["uid"], "data": get_versions()}))
         return
 
     if not message["uid"] in client["project"]:

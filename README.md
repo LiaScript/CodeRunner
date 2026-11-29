@@ -3,7 +3,7 @@ author:   André Dietrich
 
 email:    LiaScript@web.de
 
-version:  0.0.4
+version:  0.0.5
 
 language: en
 
@@ -99,7 +99,7 @@ window.CodeRunner = {
               self.send(uid, message, sender, false)
             }, 2000)
 
-          } else {
+          } else if (sender) {
             //sender.lia("LIA: wait")
             setTimeout(() => {
               sender.lia(" " + this.error)
@@ -126,6 +126,32 @@ window.CodeRunner = {
             sender.lia("LIA: terminal")
           }
         }
+    },
+    versions() {
+        // all compiler and interpreter versions of the server, requested once per page
+        if (!this.versionsPromise) {
+          this.versionsPromise = new Promise((resolve) => {
+            // older servers do not answer, a sleeping Heroku dyno needs up to 30 s
+            const timer = setTimeout(() => resolve(null), 45000)
+            const done = (data) => { clearTimeout(timer); resolve(data) }
+            this.handle("versions", (msg) => done(msg.ok && msg.data ? msg.data : null))
+            if (this.error) done(null)
+            else this.send("versions", { versions: true })
+          })
+        }
+        return this.versionsPromise
+    },
+    compareVersions(a, b) {
+        // numeric and segment-wise, so that 3.9 < 3.10
+        const x = String(a).split("."), y = String(b).split(".")
+        for (let i = 0; i < Math.max(x.length, y.length); i++) {
+          const d = (parseInt(x[i]) || 0) - (parseInt(y[i]) || 0)
+          if (d) return d
+        }
+        return 0
+    },
+    escape(text) {
+        return String(text).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";")
     }
 }
 
@@ -248,6 +274,58 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.eval:  @LIA.eval_(false,`@0`,@1,@2,@3)
 
 @LIA.evalWithDebug: @LIA.eval_(true,`@0`,@1,@2,@3)
+
+@LIA.version
+<script modify="false">
+CodeRunner.versions().then((versions) => {
+  const entry = versions && versions['@'0'.trim()]
+  send.lia(entry && entry.version ? entry.version : "unknown")
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
+
+@LIA.requireVersion
+<script modify="false">
+CodeRunner.versions().then((versions) => {
+  const key = '@'0'.trim(), min = '@'1'.trim()
+  const entry = versions && versions[key]
+  const esc = CodeRunner.escape
+  const name = esc(entry ? entry.name : key)
+  let html
+  if (!entry || !entry.version) {
+    html = `<span>❔ ${name} ${esc(min)} or newer: the installed version is unknown</span>`
+  } else if (CodeRunner.compareVersions(entry.version, min) >= 0) {
+    html = `<span title="${esc(entry.raw)}">✔ ${name} ${esc(entry.version)}</span>`
+  } else {
+    html = `<span title="${esc(entry.raw)}"><b>⚠ ${name} ${esc(min)} or newer is required, the server has ${esc(entry.version)}</b></span>`
+  }
+  send.lia("HTML: " + html)
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
+
+@LIA.versions
+<script modify="false" style="display: block">
+CodeRunner.versions().then((versions) => {
+  if (!versions) {
+    send.lia("The CodeRunner server did not report its versions.")
+  } else {
+    const cell = (text) => String(text ?? "–").replace(/\|/g, "\\|")
+    let table = "| Macro | Language | Version |\n| --- | --- | --- |\n"
+    for (const key of Object.keys(versions).sort()) {
+      table += "| `" + "@" + "LIA." + key + "` | " + cell(versions[key].name) + " | " + cell(versions[key].version) + " |\n"
+    }
+    send.liascript(table)
+  }
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
 
 @LIA.eval_
 <script>
@@ -2099,6 +2177,24 @@ int main (void){
 @LIA.evalWithDebug(`["main.c"]`, `gcc -Wall main.c -o a.out`, `./a.out`)
 
 
+## Versions
+
+The CodeRunner server reports the versions of its compilers and interpreters, so a
+course can show them or check that a feature is available. The keys are the names
+of the shortcuts above, e.g. `python3` for `@LIA.python3`.
+
+* `@LIA.version(python3)` shows the installed version: Python @LIA.version(python3)
+* `@LIA.requireVersion(python3, 3.10)` checks a minimum version: @LIA.requireVersion(python3, 3.10)
+* `@LIA.requireVersion(java, 99)` warns if it is too old: @LIA.requireVersion(java, 99)
+
+If the server cannot be reached or is too old to report its versions, the macros
+show "unknown" instead.
+
+`@LIA.versions` lists all languages of the server:
+
+@LIA.versions
+
+
 ## Deploying to Heroku
 
 If you deploy this to heroku, as we do, keep in mind, that the __free__ service
@@ -2231,7 +2327,7 @@ window.CodeRunner = {
               self.send(uid, message, sender, false)
             }, 2000)
 
-          } else {
+          } else if (sender) {
             //sender.lia("LIA: wait")
             setTimeout(() => {
               sender.lia(" " + this.error)
@@ -2258,6 +2354,32 @@ window.CodeRunner = {
             sender.lia("LIA: terminal")
           }
         }
+    },
+    versions() {
+        // all compiler and interpreter versions of the server, requested once per page
+        if (!this.versionsPromise) {
+          this.versionsPromise = new Promise((resolve) => {
+            // older servers do not answer, a sleeping Heroku dyno needs up to 30 s
+            const timer = setTimeout(() => resolve(null), 45000)
+            const done = (data) => { clearTimeout(timer); resolve(data) }
+            this.handle("versions", (msg) => done(msg.ok && msg.data ? msg.data : null))
+            if (this.error) done(null)
+            else this.send("versions", { versions: true })
+          })
+        }
+        return this.versionsPromise
+    },
+    compareVersions(a, b) {
+        // numeric and segment-wise, so that 3.9 < 3.10
+        const x = String(a).split("."), y = String(b).split(".")
+        for (let i = 0; i < Math.max(x.length, y.length); i++) {
+          const d = (parseInt(x[i]) || 0) - (parseInt(y[i]) || 0)
+          if (d) return d
+        }
+        return 0
+    },
+    escape(text) {
+        return String(text).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";")
     }
 }
 
@@ -2378,6 +2500,58 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.eval:  @LIA.eval_(false,`@0`,@1,@2,@3)
 
 @LIA.evalWithDebug: @LIA.eval_(true,`@0`,@1,@2,@3)
+
+@LIA.version
+<script modify="false">
+CodeRunner.versions().then((versions) => {
+  const entry = versions && versions['@'0'.trim()]
+  send.lia(entry && entry.version ? entry.version : "unknown")
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
+
+@LIA.requireVersion
+<script modify="false">
+CodeRunner.versions().then((versions) => {
+  const key = '@'0'.trim(), min = '@'1'.trim()
+  const entry = versions && versions[key]
+  const esc = CodeRunner.escape
+  const name = esc(entry ? entry.name : key)
+  let html
+  if (!entry || !entry.version) {
+    html = `<span>❔ ${name} ${esc(min)} or newer: the installed version is unknown</span>`
+  } else if (CodeRunner.compareVersions(entry.version, min) >= 0) {
+    html = `<span title="${esc(entry.raw)}">✔ ${name} ${esc(entry.version)}</span>`
+  } else {
+    html = `<span title="${esc(entry.raw)}"><b>⚠ ${name} ${esc(min)} or newer is required, the server has ${esc(entry.version)}</b></span>`
+  }
+  send.lia("HTML: " + html)
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
+
+@LIA.versions
+<script modify="false" style="display: block">
+CodeRunner.versions().then((versions) => {
+  if (!versions) {
+    send.lia("The CodeRunner server did not report its versions.")
+  } else {
+    const cell = (text) => String(text ?? "–").replace(/\|/g, "\\|")
+    let table = "| Macro | Language | Version |\n| --- | --- | --- |\n"
+    for (const key of Object.keys(versions).sort()) {
+      table += "| `" + "@" + "LIA." + key + "` | " + cell(versions[key].name) + " | " + cell(versions[key].version) + " |\n"
+    }
+    send.liascript(table)
+  }
+  send.lia("LIA: stop")
+})
+"LIA: wait"
+</script>
+@end
 
 @LIA.eval_
 <script>

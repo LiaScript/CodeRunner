@@ -124,5 +124,13 @@ manim = 'from manim import *\nclass S(Scene):\n    def construct(self):\n       
 c, o, s = case([["main.py", manim]], "none", "manim -ql -s --format png main.py S", timeout=300)
 check("manim MathTex", s and not s.get("error") and "rror" not in o[-500:], o[-1500:])
 
+# versions service (issue #6), answered without a project
+ws = create_connection(URL, timeout=60)
+ws.send(json.dumps({"uid": "versions", "versions": True}))
+v = json.loads(ws.recv())
+ws.close()
+check("versions service", v["service"] == "versions" and v["ok"]
+      and all(v["data"].get(k, {}).get("version") for k in ("c", "python3", "java", "gleam", "nim", "julia")), v)
+
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)

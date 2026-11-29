@@ -335,6 +335,9 @@ WORKDIR "/coderunner"
 
 RUN pip3 install --no-cache-dir -r requirements.txt
 
+# served by the `versions` websocket service, see versions.py
+RUN python3 versions.py > versions.json
+
 RUN chmod u+s /usr/bin/firejail
 
 # For some reasons firejail needs to be run multiple times to work
