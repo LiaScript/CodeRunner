@@ -483,6 +483,11 @@ RUN firejail || true
 RUN firejail || true
 RUN firejail || true
 
+# The folders of the runs. Not in /tmp, so that /tmp can stay open to all runs while
+# they are locked out of the folders of each other, see jail.py.
+ENV CODERUNNER_RUNS=/runs
+RUN mkdir -m 1777 /runs
+
 # The terminal of a running program answers no queries. Without these settings `python3 -i`
 # prints a warning, and irb (Ruby 3.3) waits forever for the cursor position.
 ENV PYTHON_BASIC_REPL=1 IRBRC=/etc/irbrc

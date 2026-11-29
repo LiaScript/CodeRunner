@@ -277,19 +277,58 @@ for name in ("../outside.txt", "/tmp/outside.txt"):
           and "outside" in msg.get("error", "") and answers(ws), msg)
     ws.close()
 
+# A run is locked into its folder (jail.py): the folder of another run, the code of the
+# server and the server itself are out of reach. /tmp stays a place for all.
+LOCKED = '''import ctypes, os
+
+def tried(action):
+    try:
+        action()
+        return "yes"
+    except OSError:
+        return "no"
+
+print("landlock:%%d" %% ctypes.CDLL(None).syscall(444, None, 0, 1),
+      "own:" + tried(lambda: open("own.txt", "w").close()),
+      "list:" + tried(lambda: os.listdir("..")),
+      "read:" + tried(lambda: open("%s/secret.txt").close()),
+      "code:" + tried(lambda: open("/coderunner/server.py", "a").close()),
+      "tmp:" + tried(lambda: os.remove(open("/tmp/lock-%%d" %% os.getpid(), "w").name)),
+      "signal:" + tried(lambda: os.kill(os.getppid(), 0)))  # the parent is `timeout`, outside of the lock
+'''
+ws = create_connection(URL, timeout=60)
+ws.send(json.dumps({"uid": "v", "data": [["main.py", 'import os, time\nopen("secret.txt", "w").close()\nprint(os.getcwd(), flush=True)\ntime.sleep(60)']]}))
+ws.recv()
+ws.send(json.dumps({"uid": "v", "exec": "python3 main.py", "filter": None}))
+folder = json.loads(ws.recv())["data"].strip()
+locked = dict(item.split(":") for item in case([["main.py", LOCKED % folder]], "none", "python3 main.py")[1].split())
+ws.close()
+version = int(locked.pop("landlock", 0))
+check("a run is locked into its folder", version > 0 and folder.startswith("/") and locked == dict(
+    own="yes", list="no", read="no", code="no", tmp="yes", signal="no" if version >= 6 else "yes"), [version, folder, locked])
+if 0 < version < 6:
+    print("     Landlock %d: signals to the server are not limited on this host, that needs Linux 6.12" % version)
+
 # A program in an endless print loop is stopped at the output limit
 c, o, s = case([["a.sh", "yes 0123456789012345678901234567890123456789"]], "none", "sh a.sh", timeout=60)
 check("output limit stops the program", s and "printed more than" in s.get("error", "") and len(o) < 4 * 2**20,
       [len(o), s])
 
 
+# A process that waits under a name of its own. Another run finds it by that name: the
+# command line of a process outside of its lock is closed to a run.
+NAMED = ["named.py", "import ctypes, sys, time\nctypes.CDLL(None).prctl(15, sys.argv[1].encode())\ntime.sleep(100000)"]
+
+
 def running(seconds):
-    '''Number of `sleep <seconds>` processes on the server, seen from a new run.'''
+    '''Number of processes with the name `sleep<seconds>` on the server, seen from a new run.'''
+    # without those that were killed and wait for their parent to collect them (state Z)
     code = """import glob
 n = 0
-for name in glob.glob('/proc/[0-9]*/cmdline'):
+for name in glob.glob('/proc/[0-9]*/stat'):
     try:
-        n += b'sleep\\x00%s' in open(name, 'rb').read()
+        text = open(name).read()
+        n += '(sleep%s)' in text and text.rsplit(')', 1)[1].split()[0] != 'Z'
     except OSError:
         pass
 print(n)""" % seconds
@@ -299,7 +338,7 @@ print(n)""" % seconds
 # A finished run leaves neither its folder nor detached processes behind,
 # also while the connection stays open (one page, many runs)
 ws = create_connection(URL, timeout=60)
-folder = case([["a.sh", "setsid sleep 98765 &\nsleep 0.5\npwd"]], "none", "sh a.sh", ws=ws)[1].strip()
+folder = case([["a.sh", "setsid python3 named.py sleep98765 &\nsleep 0.5\npwd"], NAMED], "none", "sh a.sh", ws=ws)[1].strip()
 state = case([["a.sh", "test -d %s && echo exists || echo gone" % folder]], "none", "sh a.sh", ws=ws)[1].strip()
 check("folder of a finished run is removed", folder.startswith("/") and state == "gone", [folder, state])
 check("detached process of a finished run is killed", running("98765") == "0", "")
@@ -308,15 +347,16 @@ ws.close()
 
 # The same after a stop by the user
 ws = create_connection(URL, timeout=60)
-ws.send(json.dumps({"uid": "e", "data": [["a.sh", "setsid sleep 98764 &\nsleep 0.5\necho started\nsleep 100"]]}))
+ws.send(json.dumps({"uid": "e", "data": [["a.sh", "setsid python3 named.py sleep98764 &\nsleep 0.5\necho started\nsleep 100"], NAMED]}))
 ws.recv()
 ws.send(json.dumps({"uid": "e", "exec": "sh a.sh", "filter": None}))
 while "started" not in json.loads(ws.recv()).get("data", ""):
     pass
+alive = running("98764")
 ws.send(json.dumps({"uid": "e", "stop": True}))
 while json.loads(ws.recv())["service"] != "stop":
     pass
-check("processes of a stopped run are killed", running("98764") == "0" and answers(ws), "")
+check("processes of a stopped run are killed", alive == "1" and running("98764") == "0" and answers(ws), alive)
 ws.close()
 
 # A message larger than the limit closes the connection, the server keeps running
@@ -410,29 +450,6 @@ if MEMORY_URL:
           and any(name == "m4" and "server is busy" in text for name, kind, text in events if kind == "out"),
           [time.time() - start, events])
 
-    # The compiler server of dotnet stays alive after a build and holds about 150 MB.
-    # When runs wait for memory and none of them uses dotnet, the server ends it.
-    def helpers():
-        code = """import glob
-n = 0
-for name in glob.glob('/proc/[0-9]*/cmdline'):
-    try:
-        n += 'VBCSCompiler' in open(name).read()
-    except OSError:
-        pass
-print(n)"""
-        ws = create_connection(MEMORY_URL, timeout=60)
-        out = case([["main.py", code]], "none", "python3 main.py", ws=ws)[1].strip()
-        ws.close()
-        return out
-
-    ws = keep_alive(create_connection(MEMORY_URL, timeout=180))
-    case([["Program.cs", 'Console.WriteLine("ok");'], ["project.csproj", CSPROJ % "net10.0"]],
-         "dotnet build -nologo", "dotnet bin/Debug/net10.0/project.dll", ws=ws)
-    ws.close()
-    before = helpers()
-    together(MEMORY_URL, *[{"h%d" % i: "sleep 2"} for i in range(1, 4)])
-    check("idle compiler server makes room for waiting runs", before == "1" and helpers() == "0", before)
 
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)

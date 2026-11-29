@@ -17,10 +17,11 @@ import coloredlogs
 from websocket_server import WebsocketServer, WebSocketHandler
 import pexpect
 import compiler
+import jail
 import versions
 import weights
 from scheduler import Scheduler
-from compiler.helper import run_command, prefix, sandboxed, escape_ansi
+from compiler.helper import run_command, prefix, jailed, sandboxed, escape_ansi
 import fnmatch
 from socketserver import TCPServer
 
@@ -63,6 +64,10 @@ def memory_limit() -> int:
 # or output for IDLE_LIMIT seconds is stopped.
 MEMORY_MB = int(os.environ.get("CODERUNNER_MEMORY_MB") or memory_limit())
 MEMORY_SHARE = 0.85
+# Where the folders of the runs are created, by default in /tmp. The image sets a folder
+# of its own: jail.py can then leave /tmp open to all runs, see there.
+RUNS = os.environ.get("CODERUNNER_RUNS") or None
+
 MAX_RUNS = int(os.environ.get("CODERUNNER_MAX_RUNS") or max(2, 2 * (os.cpu_count() or 1)))
 MAX_RUNS_PER_CLIENT = 2
 MAX_PROJECTS_PER_CLIENT = 20
@@ -447,7 +452,7 @@ class Project:
 
     def __init__(self, uid: str, client):
         self.uid: str = uid
-        self.dir: str = tempfile.mkdtemp()
+        self.dir: str = tempfile.mkdtemp(dir=RUNS)
         self.filenames: List[str] = []
         self.sources: str = ""  # names and contents of all files, for the weight of the run
 
@@ -464,7 +469,6 @@ class Project:
         self.estimate: float = weights.DEFAULT
         self.weighed: float = time.time()
         self.weight: float = weights.DEFAULT
-        self.programs: set = set()  # of the current command, see weights.HELPERS
 
         self.process: Process | None = None
         self.thread: Thread | None = None
@@ -489,7 +493,7 @@ class Project:
         cmd = cmd.lstrip()
 
         if cmd.startswith("dotnet "):
-            self.process = Process(self.dir, "timeout -k 5 60 nice -19 " + cmd, filter_files, stdin, stop)
+            self.process = Process(self.dir, "timeout -k 5 60 nice -19 " + jailed + cmd, filter_files, stdin, stop)
         else:
             self.process = Process(self.dir, prefix + cmd, filter_files, stdin, stop)
 
@@ -718,35 +722,6 @@ def measure_memory() -> None:
     other_memory = (total - sum(used.values())) / 1024
 
 
-def reclaim() -> None:
-    '''
-    Runs wait: end the helper processes that some programs leave behind as a cache
-    (weights.HELPERS), unless a running or waiting run uses that program.
-    '''
-
-    with scheduler.lock:
-        if not scheduler.waiting:
-            return
-
-        active = {name for project in scheduler.running + scheduler.waiting for name in project.programs}
-
-    patterns = [pattern for program, pattern in weights.HELPERS.items() if program not in active]
-
-    for pid in os.listdir("/proc") if patterns else []:
-        if not pid.isdigit():
-            continue
-
-        try:
-            with open("/proc/" + pid + "/cmdline", encoding="utf8") as file:
-                command = file.read()
-
-            if any(pattern in command for pattern in patterns):
-                os.kill(int(pid), signal.SIGKILL)
-                logging.info("ended an idle helper process: %s", command.split("\0")[0])
-        except OSError:
-            pass
-
-
 def report(client, uid, error) -> None:
     '''Send an error back as a `stop`, which the client shows and which ends the run.'''
 
@@ -916,7 +891,6 @@ def message_received(client, _, message) -> None:
                                MEMORY_MB * MEMORY_SHARE * LARGEST_ESTIMATE)
         project.weighed = time.time()
         project.weight = project.estimate
-        project.programs = {name for command in commands for name in weights.programs(command)}
 
         queue = scheduler.queue_length(project)
 
@@ -1001,11 +975,29 @@ if __name__ == "__main__":
             try:
                 measure_memory()
                 scheduler.dispatch()
-                reclaim()
             except Exception as error:
                 logging.warning("tick failed: %s", error)
 
     Thread(target=tick, daemon=True).start()
+
+    # The home of all runs, where tools keep their caches. It must not be the folder of the
+    # server (HOME on Heroku): the runs may write to their home, see jail.py.
+    os.environ["HOME"] = tempfile.mkdtemp(prefix="home-")
+
+    # A helper that outlives its run and serves the next ones has the rights of the run that
+    # started it, and no access to the files of the others. So dotnet builds without its
+    # compiler server and without build nodes that wait for the next build.
+    os.environ.update(UseSharedCompilation="false", MSBUILDDISABLENODEREUSE="1")
+
+    landlock = jail.version()
+
+    if landlock >= 6:
+        logging.info("runs are locked into their folders (Landlock %d)", landlock)
+    elif landlock:
+        logging.warning("runs are locked into their folders, but can signal the server and other runs "
+                        "(Landlock %d, limiting signals needs Linux 6.12)", landlock)
+    else:
+        logging.warning("no Landlock: a run can read and change the folders of other runs and end the server")
 
     logging.info("starting server on %s:%s, %d MB of memory for at most %d runs at once",
                  HOST, PORT, MEMORY_MB * MEMORY_SHARE, MAX_RUNS)

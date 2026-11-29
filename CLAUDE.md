@@ -21,7 +21,7 @@ docker build -t liascript/coderunner .           # full image with every languag
 docker run -p 4000:4000 -e PORT=4000 liascript/coderunner
 
 tests/run.sh liascript/coderunner                # all tests (tests/e2e.py) against an image
-python3 -m unittest tests.test_scheduler tests.test_weights   # queue and weights alone, no Docker needed
+python3 -m unittest tests.test_scheduler tests.test_weights tests.test_jail   # queue, weights and lock alone, no Docker needed
 ```
 
 The Docker `CMD` passes `--port $PORT`, so `PORT` must be set. Running exec commands outside the container needs `firejail` installed, because every command is prefixed with it.
@@ -32,7 +32,7 @@ To test by hand, point a course at `ws://localhost:4000/` (the commented-out `Co
 
 ## WebSocket protocol (`server.py: message_received`)
 
-Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project` owns a `tempfile.mkdtemp()` directory. A project lives for one run (the client uses a new `uid` per run): `remove_project` deletes it when the run has finished, failed to compile, raised an error or was stopped, and when the client disconnects. A `stdin` or `stop` for an unknown `uid` does not create a project. One JSON message may hold several of these keys, handled in this order:
+Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project` owns a `tempfile.mkdtemp()` directory, in `CODERUNNER_RUNS` (`/runs` in the image, by default `/tmp`). A project lives for one run (the client uses a new `uid` per run): `remove_project` deletes it when the run has finished, failed to compile, raised an error or was stopped, and when the client disconnects. A `stdin` or `stop` for an unknown `uid` does not create a project. One JSON message may hold several of these keys, handled in this order:
 
 - `data`: a list of `[filename, content]` pairs, written into the project dir. Reply: `service: "data"`.
 - `compile`: a command string, sent to `compiler.run`. Reply: `service: "compile"` with `ok`, `message` and `problems`.
@@ -55,7 +55,6 @@ The queue (`scheduler.py`, used through `scheduler` in `server.py`):
 - A run needs a slot for `compile`, `run` and `exec` and keeps it until `remove_project`. A compile command `none` needs none, the slot is then taken for `exec`. At most `MAX_RUNS_PER_CLIENT` (2) runs per connection hold a slot, at most `MAX_RUNS` on the server (two per CPU, `CODERUNNER_MAX_RUNS`). A connection may have `MAX_PROJECTS_PER_CLIENT` (20) runs, running or waiting.
 - Slots are limited by memory: every run has a weight in MB, and the weights of all runs with a slot have to fit into `capacity()`: 85 % of the memory (`CODERUNNER_MEMORY_MB`, default the limit of the container), less what everything else uses. So many light runs (assembler, C) or a few heavy ones (dotnet, kotlinc) run at once.
 - The weight starts as an estimate from the command (`weights.py`: the heaviest program in it, a compiled `./program` counts as `NATIVE`, an unknown program as `DEFAULT`) and changes with the phase: the compiler, then the program. After `SETTLE` seconds `measure_memory` replaces it once a second by what the processes of the run really use (PSS of all processes with a working directory in the project folder). A lighter run may overtake one that does not fit, until that one has waited 15 s.
-- Some programs leave a helper process behind as a cache, like the compiler server of dotnet (about 150 MB for 10 minutes). `reclaim` ends the helpers listed in `weights.HELPERS` when runs wait and none of them uses that program.
 - `WEIGHTS` in `weights.py` is measured: `tools/measure_weights.py` runs every example of `README.md` in a container with the memory of the production server and prints the table. Run it again after changing the image or adding a language; `tests/test_weights.py` fails if a program of a README macro has no weight.
 - Free slots go to the connection that was served least recently, so one client with many queued runs does not hold up the others.
 - With a free slot the work runs in the thread of the connection, as before. A run that had to wait runs in a thread of its own (`work`), and the client gets a `stdout` message that the server is busy; it is sent as output so that old copies of the template show it.
@@ -73,7 +72,21 @@ The client flow (in the README `@LIA.eval_` macro) is `data` → `compile` → `
 
 Unknown compile commands fall through to a generic path where any stderr output means failure. To add proper error annotation for a language, add a module and a prefix branch in `compiler.py`.
 
-Sandboxing, in `compiler/helper.py`: `exec` runs under `prefix` (`firejail --net=none --rlimit-cpu=1 ... timeout 300`); `compile` and `run` go through `sandboxed()`, which wraps the whole command line in `prefix + sh -c '…'` so that commands after `;`, `&&` or `|` are covered too. `dotnet` exec is special-cased in `Project.exec` to use only `timeout 60 nice -19`. **Inside Docker, firejail silently does nothing** (no network isolation, no CPU limit, locally and on Heroku); only `timeout 300` takes effect. The container is the only real isolation.
+Sandboxing, in `compiler/helper.py`: every command starts as `prefix + command`, which is `firejail … timeout 300 python3 -I jail.py command`. `compile` and `run` go through `sandboxed()`, which wraps the whole command line in `sh -c '…'` so that commands after `;`, `&&` or `|` are covered too. `dotnet` exec is special-cased in `Project.exec` (`timeout 60 nice -19`, then `jail.py`). **Inside Docker, firejail silently does nothing** (locally and on Heroku: no namespaces, no setuid). What separates the runs is `jail.py`.
+
+## The lock of a run (`jail.py`)
+
+All runs belong to one user, so without a lock a program can read and change the folders of all other runs and the code of the server, read the environment of the server and end it. `jail.py` uses Landlock, which needs no rights and works on Heroku (Linux 6.17, Landlock 7). The rules are in its docstring; in short: a run reads everything except the folders of other runs, writes to its own folder, `/dev`, `$HOME`, `/tmp`, `/var/tmp` and the caches in `/opt` that are open to all (`chmod a+rwX`), and can signal or inspect only processes of its own run (Linux 6.12, the server reports at its start what the kernel offers). The network stays open, on purpose. CPU, memory and disk are not limited by it; the container stays the outer wall.
+
+What follows from it:
+
+- The folders of the runs are in `/runs` (`CODERUNNER_RUNS`), not in `/tmp`. So `/tmp` can stay open to all: the JVM (jansi of kotlinc, JNA, hsperfdata) and Roslyn write there whatever `TMPDIR` says. With the folders in `/tmp` the lock closes `/tmp`, and Kotlin and SelectScript fail. `TMPDIR` is `.tmp` in the folder of the run, for the tools that follow it.
+- `server.py` sets `HOME` to a folder of its own in `/tmp`, which all runs share. On Heroku `HOME` is the folder of the server, and a run may write to its home.
+- A helper that outlives its run and serves the next ones has the rights of the run that started it. So dotnet builds without its compiler server (`UseSharedCompilation=false` in `server.py`): a C# build takes 2.4 s instead of 0.75 s. The server cannot be shared safely, any run could let it read the files of the others. Calling `csc` directly takes 0.6 s and 100 MB, but has to copy what the project file sets (references, implicit usings, defines); not built.
+- A new tool that writes outside of the folder of its run needs its cache in `$HOME`, or a folder in `/opt` with `chmod a+rwX`.
+- A run cannot read `/proc/<pid>/cmdline` of other processes, only their names. Tests that watch the server from inside a run go by the name (`NAMED` in `tests/e2e.py`).
+- Tests: `tests/test_jail.py` tries every version of Landlock the kernel offers. In `tests/e2e.py`: `a run is locked into its folder`. To check a change, run all examples of the README and compare the output with and without the lock.
+
 
 ## Adding or fixing a language
 
@@ -92,8 +105,9 @@ The image is based on Ubuntu 26.04 (GCC 15, Python 3.14, OpenJDK 25, .NET 10):
 - GCC 15 defaults to C23 and turns loose pointer types into errors. Old C code built from source (Io) needs `-std=gnu17 -fpermissive`.
 - pip needs `PIP_BREAK_SYSTEM_PACKAGES` and `PIP_IGNORE_INSTALLED`, because apt owns the system Python packages.
 - Courses with an older copy of the template still send `net8.0` projects. The warm-up restores that targeting pack too, and `DOTNET_ROLL_FORWARD=LatestMajor` runs them on .NET 10.
-- The dotnet templates start the built program (`dotnet bin/Debug/net10.0/project.dll`), not `dotnet run`: that loads the build system once more, which costs 0.8 s and about 110 MB for as long as the program runs. `compiler/dotnet.py` therefore has to report a failed build as failed. GC settings (`DOTNET_gcServer`, `DOTNET_GCConserveMemory`, …) and `--disable-build-servers` were measured and do not help.
+- The dotnet templates start the built program (`dotnet bin/Debug/net10.0/project.dll`), not `dotnet run`: that loads the build system once more, which costs 0.8 s and about 110 MB for as long as the program runs. `compiler/dotnet.py` therefore has to report a failed build as failed. GC settings (`DOTNET_gcServer`, `DOTNET_GCConserveMemory`, …) were measured and do not help. The compiler server is off because of the lock, see there.
 - Q# runs through `tools/qsharp` (Python package `qdk`); the dotnet based Q# SDK is discontinued.
+- `@LIA.solidity` runs the contract `Main` with Foundry (`forge build main.sol`, then `forge script main.sol --tc Main`). solcjs stays in the image for older copies of the template, which only compile (`solcjs --abi`). `/usr/local/bin/forge` is a start script: it links forge-std into the folder of the run (with a path outside of the project forge warns about absolute paths on every run), allows one thread (164 -> 106 MB) and passes the output through a pipe when stderr is a terminal, because forge shows a spinner there. The `FOUNDRY_*` settings in the `Dockerfile` keep forge offline with the solc of the image. `compiler/solidity.py` removes the build steps that forge reports from the message.
 - All users share one `$HOME`, and their files have the same names (`main.nim`). A tool that keeps a cache by file name there mixes up users who compile at the same moment: with Nim half of the builds failed or produced the program of somebody else. Nim now gets a cache per run (`nimcache` in `/opt/nim/config/config.nims`). Caches by content (Go, Zig, V) are safe. The test `nim: users at the same moment get their own program` in `tests/e2e.py` shows how to check a new language.
 - A running program's terminal answers no queries. `PYTHON_BASIC_REPL` and `IRBRC` keep `python3 -i` and `irb` usable; test new REPLs with `shell(...)` in `tests/e2e.py`.
 
@@ -107,7 +121,6 @@ Settings that reduce CPU time and memory, all in the `Dockerfile` unless noted. 
 - AOT caches of JDK 25 in `/opt/aot` for `kotlinc`, `scalac`, `javac` and `clojure` (`-XX:AOTCache`): the classes of the compiler as they are in memory after loading, written by a training run in the `Dockerfile`. `kotlinc` is started directly for it (`java … K2JVMCompiler`), because the preloader of its own script reads the whole jar into memory and loads classes in a way the cache does not cover. With flags and cache, CPU time and memory of one compile: kotlinc 4.5 -> 1.3 s and 467 -> 197 MB, scalac 3.2 -> 0.9 s and 228 -> 141 MB, javac 0.6 -> 0.2 s and 81 -> 58 MB, clojure 0.5 -> 0.2 s. The training run needs the same JVM options as the start script. A cache that does not fit a start (another class path, like Clojure with a `deps.edn`, another GC) is not used, and the JVM says so in the output of the program: the start scripts therefore pass `-Xlog:aot=off`. `-XX:AOTMode=on` makes the JVM fail instead and so shows whether a cache is used. The caches take 190 MB of the image.
 - `S2c` (SelectScript) with serial GC and C1: 0.9 -> 0.5 s. An AOT cache does nothing for it.
 - `OCAMLRUNPARAM=s=1M`: Coq otherwise sets a minor heap of 256 MB and fills it (a small proof: 290 -> 146 MB, for 0.19 -> 0.24 s of CPU time).
-- `@LIA.solidity` runs the contract `Main` with Foundry (`forge build main.sol`, then `forge script main.sol --tc Main`). solcjs stays in the image for older copies of the template, which only compile (`solcjs --abi`). `/usr/local/bin/forge` is a start script: it links forge-std into the folder of the run (with a path outside of the project forge warns about absolute paths on every run), allows one thread (164 -> 106 MB) and passes the output through a pipe when stderr is a terminal, because forge shows a spinner there. The `FOUNDRY_*` settings in the `Dockerfile` keep forge offline with the solc of the image. `compiler/solidity.py` removes the build steps that forge reports from the message.
 - `QSHARP_PYTHON_TELEMETRY=none`: the Q# package otherwise reports to Microsoft and waits for it at the end of every run (0.83 -> 0.12 s).
 - A precompiled `<iostream>` next to the header (`iostream.gch`): g++ uses it when it is the first include and the command has no `-std=`, `-O2`, `-g` or `-pthread` (0.14 -> 0.08 s). Otherwise it reads the header as before.
 - README: `@LIA.erlang` ends with `-s erlang halt`, `-s init stop` takes a second longer (1.1 -> 0.1 s, no CPU time, but the run keeps its slot).

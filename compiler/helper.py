@@ -2,13 +2,22 @@
 Custom Helper functions and response and problem types...
 '''
 
+import os
 import re
 import shlex
 import subprocess
+import sys
 from typing import Tuple, List, Any, TypedDict
 
 
 prefix = "firejail --noroot --private --quiet --cpu=1 --nonewprivs --nogroups --nice=19 --hostname=host --net=none --no3d --nosound --x11=none --rlimit-cpu=1 -- timeout -k 5 300 "
+
+# Every command starts through jail.py, which locks it into the folder of its run.
+# -I: neither that folder nor PYTHON* variables may provide the modules jail.py imports.
+# shortcut: 13 ms of Python start per command, upgrade to a C program if that matters
+jailed = "%s -I -S %s " % (shlex.quote(sys.executable), shlex.quote(
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jail.py")))
+prefix += jailed
 
 
 def sandboxed(cmd: str) -> str:

@@ -26,12 +26,6 @@ IGNORE = {"cat", "cd", "cp", "echo", "exit", "grep", "head", "mv", "rm", "sort",
 # programs that only start the one after them
 WRAPPERS = {"env", "exec", "nice", "sh", "bash", "timeout"}
 
-# Programs that leave a helper process behind, which stays alive as a cache for the next
-# run: the name of the program and a part of the command line of the helper. The server
-# ends the helper when runs wait for memory and no run of that program is active.
-#  - the compiler server of dotnet stays for 10 minutes and holds about 150 MB
-HELPERS = {"dotnet": "VBCSCompiler"}
-
 # measured on Ubuntu 26.04.1 LTS, 512 MB of memory, 8 CPUs
 WEIGHTS = {
     "a68g": 36,
@@ -42,13 +36,13 @@ WEIGHTS = {
     "coqc": 184,
     "coqtop": 184,
     "dfrotz": 4,
-    "forge": 212,
-    "dotnet": 336,
+    "dotnet": 376,
     "dotnet *.dll": 36,
     "dyalog": 16,
     "elixir": 104,
     "erl": 80,
     "erlc": 92,
+    "forge": 212,
     "fpc": 32,
     "g++": 68,
     "gcc": 36,
@@ -119,7 +113,7 @@ WEIGHTS["manim"] = 200
 # the output of tools/measure_weights.py.
 #  - Python on its own, not with its scientific libraries
 #  - dotnet for C#, not for F#
-LIGHT = {"python3": 12, "dotnet": 196}
+LIGHT = {"python3": 12, "dotnet": 300}
 HEAVY = {
     "python3": re.compile(
         r"^\s*(?:import|from)\s+(?:numpy|scipy|pandas|matplotlib|cv2|manim|sympy|pyarrow|qdk)\b", re.M),

@@ -1,4 +1,5 @@
 from typing import List, Tuple
+import os
 import re
 from compiler.helper import Response, Problem, run_command
 
@@ -10,8 +11,10 @@ def run(cmd: str, cwd: str) -> Response:
 
     out = run_command(cmd, cwd)
 
-    warnings = find_warnings(out.stderr) + find_warnings(out.stdout)
-    errors = find_errors(out.stderr) + find_errors(out.stdout)
+    # Nim prints absolute paths, the files are known by their name in the folder of the run
+    stderr, stdout = (text.replace(os.path.realpath(cwd) + "/", "./") for text in (out.stderr, out.stdout))
+    warnings = find_warnings(stderr) + find_warnings(stdout)
+    errors = find_errors(stderr) + find_errors(stdout)
 
     return {
         "ok": len(errors) == 0,
@@ -25,7 +28,7 @@ def find_all(pattern: str, output: str) -> List[Tuple[str, str, str, str]]:
     Detect all occurrences of pattern within an output-string.
     '''
 
-    return re.findall("/tmp/[^/]+/([^\\(]+)\\((\\d+), (\\d+)\\) " + pattern + ": (.*)", output)
+    return re.findall("^\\./([^\\(]+)\\((\\d+), (\\d+)\\) " + pattern + ": (.*)", output, re.M)
 
 
 def find_warnings(output: str) -> List[Problem]:

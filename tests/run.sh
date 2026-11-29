@@ -32,6 +32,7 @@ docker run --rm --network "$NET" -v "$TESTS:/tests:ro" -e "QUEUE_URL=ws://$NET-s
     pip3 install -q websocket-client >/dev/null 2>&1 &&
     PYTHONPATH=/coderunner python3 /tests/test_scheduler.py &&
     PYTHONPATH=/coderunner python3 /tests/test_weights.py &&
+    PYTHONPATH=/coderunner python3 /tests/test_jail.py &&
     for i in \$(seq 1 30); do python3 -c 'import socket; [socket.create_connection((name, 4000), 1) for name in (\"$NET-server\", \"$NET-small\", \"$NET-memory\")]' 2>/dev/null && break; sleep 1; done &&
     python3 /tests/e2e.py ws://$NET-server:4000/" || {
     echo "--- server log"; docker logs --tail 50 "$NET-server"; echo "--- small server log"; docker logs --tail 50 "$NET-small"; exit 1;
