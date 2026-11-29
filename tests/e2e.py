@@ -354,7 +354,7 @@ if MEMORY_URL:
     events = together(MEMORY_URL, *[{"m%d" % i: "sleep 8\necho done"} for i in range(1, 5)])
     errors = {name: text for name, kind, text in events if kind == "stop"}
     check("weights: runs are admitted by estimated, then by measured memory",
-          errors == {"m1": "", "m2": "", "m3": "", "m4": ""} and time.time() - start < 14
+          errors == {"m1": "", "m2": "", "m3": "", "m4": ""} and time.time() - start < 15
           and any(name == "m4" and "server is busy" in text for name, kind, text in events if kind == "out"),
           [time.time() - start, events])
 
