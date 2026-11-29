@@ -40,6 +40,13 @@ Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project`
 - `stdin`: queued and sent to the running process.
 - `stop`: kills the process.
 
+Limits and errors:
+
+- Returned images, videos and files are limited to `MAX_FILE_SIZE` (10 MB) each and `MAX_TOTAL_SIZE` (25 MB) per run, because they are held in memory as base64. Larger files are skipped and named in the `error` of the `stop` message. The dyno has 512 MB of RAM.
+- File names in `data` must stay inside the project dir (no absolute paths, no `../`).
+- `safe_message_received` wraps the handler: an exception does not end the connection, it is answered as `service: "stop"` with `ok: false` and `error`, which the client shows and which ends the run.
+- `Process.read_line` waits up to 50 ms for output. Do not set that timeout to 0: the loop in `spawn()` then spins on a full core per running program.
+
 The plain string `"ping"` is a keepalive that the client sends every 15 s. Non-WebSocket HTTP requests get a `200 OK` (Heroku health check; see `NewWebSocketHandler.handshake`).
 
 The client flow (in the README `@LIA.eval_` macro) is `data` → `compile` → `exec`. The compile command `none` skips compilation.

@@ -132,5 +132,42 @@ ws.close()
 check("versions service", v["service"] == "versions" and v["ok"]
       and all(v["data"].get(k, {}).get("version") for k in ("c", "python3", "java", "gleam", "nim", "julia")), v)
 
+# Returned files are limited in size, a larger one is named in the error instead
+c, o, s = case([["a.sh", "head -c 11M /dev/zero > big.png\nprintf '<svg xmlns=\"http://www.w3.org/2000/svg\"/>' > small.svg"]],
+               "none", "sh a.sh")
+check("large output file is skipped", s and [i["file"] for i in s.get("images", [])] == ["small.svg"]
+      and "big.png" in s.get("error", ""), {k: v for k, v in (s or {}).items() if k != "images"})
+
+
+def answers(ws):
+    '''The connection still works: the versions service answers on it.'''
+    try:
+        ws.send(json.dumps({"uid": "versions", "versions": True}))
+        while json.loads(ws.recv())["service"] != "versions":
+            pass
+        return True
+    except Exception:
+        return False
+
+
+# Faulty messages do not end the connection
+for name, message in (("invalid JSON", "this is not json"),
+                      ("stop before exec", json.dumps({"uid": "a", "stop": True})),
+                      ("stdin before exec", json.dumps({"uid": "b", "stdin": "x"})),
+                      ("exec without filter", json.dumps({"uid": "c", "exec": "true"}))):
+    ws = create_connection(URL, timeout=60)
+    ws.send(message)
+    check("connection survives " + name, answers(ws), name)
+    ws.close()
+
+# File names outside of the project folder are rejected with an error
+for name in ("../outside.txt", "/tmp/outside.txt"):
+    ws = create_connection(URL, timeout=60)
+    ws.send(json.dumps({"uid": "d", "data": [[name, "x"]]}))
+    msg = json.loads(ws.recv())
+    check("rejects file name " + name, msg["service"] == "stop" and not msg["ok"]
+          and "outside" in msg.get("error", "") and answers(ws), msg)
+    ws.close()
+
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)

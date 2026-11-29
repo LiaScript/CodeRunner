@@ -3,7 +3,7 @@ author:   André Dietrich
 
 email:    LiaScript@web.de
 
-version:  0.0.5
+version:  0.0.6
 
 language: en
 
@@ -21,7 +21,7 @@ window.CodeRunner = {
 
     init(url, step = 0) {
         this.url = url
-        if (step  >= 10) {
+        if (step  >= 30) {
            console.warn("could not establish connection")
            this.error = "could not establish connection to => " + url
            return
@@ -2249,7 +2249,7 @@ window.CodeRunner = {
 
     init(url, step = 0) {
         this.url = url
-        if (step  >= 10) {
+        if (step  >= 30) {
            console.warn("could not establish connection")
            this.error = "could not establish connection to => " + url
            return

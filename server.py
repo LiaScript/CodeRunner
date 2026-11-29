@@ -22,6 +22,11 @@ from socketserver import TCPServer
 
 coloredlogs.install()
 
+# Returned images, videos and files are held in memory as base64 (several copies while
+# sending), so their size is limited: one file, and all files of one run together.
+MAX_FILE_SIZE = 10 * 1024 * 1024
+MAX_TOTAL_SIZE = 25 * 1024 * 1024
+
 class NewWebSocketHandler (WebSocketHandler):
     def read_http_headers(self):
         headers = {}
@@ -134,6 +139,8 @@ class Process:
         self.stop = stop
         self.error = None
         self.filter = filter_files
+        self.budget = MAX_TOTAL_SIZE
+        self.skipped: List[str] = []
 
         try:
             self.process = pexpect.spawn(cmd, cwd=current_directory, echo=False, encoding="utf-8")
@@ -204,7 +211,30 @@ class Process:
 
         self.process.close()
 
-        self.stop(None, self.list_images(), self.list_videos(), self.filter_files())
+        images, videos, files = self.list_images(), self.list_videos(), self.filter_files()
+        error = None
+
+        if self.skipped:
+            error = "Not returned, too large (max. %d MB per file, %d MB per run): %s" % (
+                MAX_FILE_SIZE // 2**20, MAX_TOTAL_SIZE // 2**20, ", ".join(self.skipped))
+
+        self.stop(error, images, videos, files)
+
+    def encode(self, filename: str) -> str | None:
+        '''
+        Content of a file as base64, or None if the file exceeds the size limits.
+        '''
+
+        size = os.path.getsize(filename)
+
+        if size > MAX_FILE_SIZE or size > self.budget:
+            self.skipped.append(pathlib.Path(filename).name)
+            return None
+
+        self.budget -= size
+
+        with open(filename, "rb") as file:
+            return base64.b64encode(file.read()).decode("utf8")
 
     def filter_files(self):
         '''
@@ -222,10 +252,10 @@ class Process:
 
         blobs = []
         for filename in files:
-            extension = pathlib.Path(filename).suffix.lower()[1:]
+            data = self.encode(filename)
 
-            with open(filename, "rb") as blob_file:
-                blobs += [{"file": pathlib.Path(filename).name, "data": ";base64," + base64.b64encode(blob_file.read()).decode("utf8")}]
+            if data is not None:
+                blobs += [{"file": pathlib.Path(filename).name, "data": ";base64," + data}]
 
         return blobs
 
@@ -245,10 +275,11 @@ class Process:
             extension = pathlib.Path(filename).suffix.lower()[1:]
 
             if extension in ["bmp", "gif", "jpg", "jpeg", "png", "svg", "tif"]:
+                data = self.encode(filename)
 
-                with open(filename, "rb") as img_file:
-                    images += [{"file": pathlib.Path(filename).name, "data": "data:image/" + extension +
-                                ";base64," + base64.b64encode(img_file.read()).decode("utf8")}]
+                if data is not None:
+                    images += [{"file": pathlib.Path(filename).name,
+                                "data": "data:image/" + extension + ";base64," + data}]
 
         return images
 
@@ -266,10 +297,12 @@ class Process:
             extension = pathlib.Path(filename).suffix.lower()[1:]
 
             if extension in ["mp4", "avi", "mov", "mkv", "flv", "wmv", "webm"]:
-                with open(filename, "rb") as video_file:
+                data = self.encode(filename)
+
+                if data is not None:
                     videos.append({
                         "file": pathlib.Path(filename).name,
-                        "data": "data:video/" + extension + ";base64," + base64.b64encode(video_file.read()).decode("utf8")
+                        "data": "data:video/" + extension + ";base64," + data
                     })
 
         return videos
@@ -283,7 +316,8 @@ class Process:
         stdout = ""
 
         try:
-            stdout = self.process.read_nonblocking(size=2000, timeout=0)
+            # waits up to 50 ms for output; timeout=0 made the loop in spawn() spin on a full core
+            stdout = self.process.read_nonblocking(size=2000, timeout=0.05)
         except Exception as _:
             pass
 
@@ -307,8 +341,8 @@ class Project:
         self.dir: str = tempfile.mkdtemp()
         self.filenames: List[str] = []
 
-        self.process: Process | None
-        self.thread: Thread | None
+        self.process: Process | None = None
+        self.thread: Thread | None = None
 
 
     def __del__(self):
@@ -330,7 +364,7 @@ class Project:
         cmd = cmd.lstrip()
 
         if cmd.startswith("dotnet "):
-            self.process = Process(self.dir, "timeout 60 nice -19 " + cmd, filter_files, stdin, stop)
+            self.process = Process(self.dir, "timeout -k 5 60 nice -19 " + cmd, filter_files, stdin, stop)
         else:
             self.process = Process(self.dir, prefix + cmd, filter_files, stdin, stop)
 
@@ -376,7 +410,8 @@ class Project:
         Kill the process if it is running.
         '''
 
-        self.process.destroy()
+        if self.process:
+            self.process.destroy()
 
     def destroy(self):
         '''
@@ -400,8 +435,12 @@ class Project:
         self.filenames = []
 
         for (filename, content) in files:
+            filepath = os.path.realpath(os.path.join(self.dir, filename))
+
+            if not filepath.startswith(os.path.realpath(self.dir) + os.sep):
+                raise ValueError("file name outside of the project folder: " + filename)
+
             self.filenames.append(filename)
-            filepath = os.path.join(self.dir, filename)
 
             if not os.path.isdir(os.path.dirname(filepath)):
                 os.makedirs(os.path.dirname(filepath))
@@ -555,7 +594,7 @@ def message_received(client, _, message) -> None:
 
             server.send_message(client, json.dumps(resp))
 
-        client["project"][message["uid"]].exec(message["exec"], message["filter"], stdout, stop)
+        client["project"][message["uid"]].exec(message["exec"], message.get("filter"), stdout, stop)
 
     if "stdin" in message:
         client["project"][message["uid"]].input(message["stdin"])
@@ -563,6 +602,26 @@ def message_received(client, _, message) -> None:
     if "stop" in message:
         client['project'][message["uid"]].kill()
         server.send_message(client, json.dumps({"ok": True, "service": "stop", "uid": message["uid"]}))
+
+
+def safe_message_received(client, server_, message) -> None:
+    '''
+    A faulty message must not end the connection. The error is sent back as a
+    `stop`, which the client shows and which ends the run.
+    '''
+
+    try:
+        message_received(client, server_, message)
+    except Exception as error:
+        logging.warning("message of client %s failed: %s", client["id"], error)
+
+        try:
+            uid = json.loads(message)["uid"]
+        except Exception as _:
+            return
+
+        server.send_message(client, json.dumps(
+            {"ok": False, "service": "stop", "uid": uid, "error": "CodeRunner: " + str(error)}))
 
 
 if __name__ == "__main__":
@@ -597,7 +656,7 @@ if __name__ == "__main__":
 
     server.set_fn_new_client(new_client)
     server.set_fn_client_left(client_left)
-    server.set_fn_message_received(message_received)
+    server.set_fn_message_received(safe_message_received)
 
     logging.basicConfig(level=logging.DEBUG)
 
