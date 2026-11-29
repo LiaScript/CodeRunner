@@ -17,8 +17,10 @@ from websocket import create_connection
 URL = sys.argv[1] if len(sys.argv) > 1 else "ws://localhost:4000/"
 
 
-def case(files, compile_cmd, exec_cmd, timeout=180):
-    ws = create_connection(URL, timeout=timeout)
+def case(files, compile_cmd, exec_cmd, timeout=180, ws=None):
+    '''One run. It uses its own connection, unless one is passed in, which then stays open.'''
+    own = ws is None
+    ws = ws or create_connection(URL, timeout=timeout)
     uid = uuid.uuid4().hex
     ws.send(json.dumps({"uid": uid, "data": files}))
     assert json.loads(ws.recv())["service"] == "data"
@@ -34,7 +36,8 @@ def case(files, compile_cmd, exec_cmd, timeout=180):
             elif msg["service"] == "stop":
                 stop = msg
                 break
-    ws.close()
+    if own:
+        ws.close()
     return comp, out, stop
 
 
@@ -201,6 +204,57 @@ for name in ("../outside.txt", "/tmp/outside.txt"):
     check("rejects file name " + name, msg["service"] == "stop" and not msg["ok"]
           and "outside" in msg.get("error", "") and answers(ws), msg)
     ws.close()
+
+# A program in an endless print loop is stopped at the output limit
+c, o, s = case([["a.sh", "yes 0123456789012345678901234567890123456789"]], "none", "sh a.sh", timeout=60)
+check("output limit stops the program", s and "printed more than" in s.get("error", "") and len(o) < 4 * 2**20,
+      [len(o), s])
+
+
+def running(seconds):
+    '''Number of `sleep <seconds>` processes on the server, seen from a new run.'''
+    code = """import glob
+n = 0
+for name in glob.glob('/proc/[0-9]*/cmdline'):
+    try:
+        n += b'sleep\\x00%s' in open(name, 'rb').read()
+    except OSError:
+        pass
+print(n)""" % seconds
+    return case([["main.py", code]], "none", "python3 main.py")[1].strip()
+
+
+# A finished run leaves neither its folder nor detached processes behind,
+# also while the connection stays open (one page, many runs)
+ws = create_connection(URL, timeout=60)
+folder = case([["a.sh", "setsid sleep 98765 &\nsleep 0.5\npwd"]], "none", "sh a.sh", ws=ws)[1].strip()
+state = case([["a.sh", "test -d %s && echo exists || echo gone" % folder]], "none", "sh a.sh", ws=ws)[1].strip()
+check("folder of a finished run is removed", folder.startswith("/") and state == "gone", [folder, state])
+check("detached process of a finished run is killed", running("98765") == "0", "")
+ws.close()
+
+
+# The same after a stop by the user
+ws = create_connection(URL, timeout=60)
+ws.send(json.dumps({"uid": "e", "data": [["a.sh", "setsid sleep 98764 &\nsleep 0.5\necho started\nsleep 100"]]}))
+ws.recv()
+ws.send(json.dumps({"uid": "e", "exec": "sh a.sh", "filter": None}))
+while "started" not in json.loads(ws.recv()).get("data", ""):
+    pass
+ws.send(json.dumps({"uid": "e", "stop": True}))
+while json.loads(ws.recv())["service"] != "stop":
+    pass
+check("processes of a stopped run are killed", running("98764") == "0" and answers(ws), "")
+ws.close()
+
+# A message larger than the limit closes the connection, the server keeps running
+ws = create_connection(URL, timeout=60)
+try:
+    ws.send(json.dumps({"uid": "f", "data": [["big.txt", "x" * (5 * 2**20)]]}))
+    refused = not ws.recv()
+except Exception:
+    refused = True
+check("oversized message is refused", refused and answers(create_connection(URL, timeout=60)), "")
 
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)
