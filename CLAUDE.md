@@ -21,7 +21,7 @@ docker build -t liascript/coderunner .           # full image with every languag
 docker run -p 4000:4000 -e PORT=4000 liascript/coderunner
 
 tests/run.sh liascript/coderunner                # all tests (tests/e2e.py) against an image
-python3 -m unittest tests.test_scheduler         # the queue alone, no Docker needed
+python3 -m unittest tests.test_scheduler tests.test_weights   # queue and weights alone, no Docker needed
 ```
 
 The Docker `CMD` passes `--port $PORT`, so `PORT` must be set. Running exec commands outside the container needs `firejail` installed, because every command is prefixed with it.
@@ -52,12 +52,15 @@ Limits and errors:
 
 The queue (`scheduler.py`, used through `scheduler` in `server.py`):
 
-- A run needs a slot for `compile`, `run` and `exec` and keeps it until `remove_project`. At most `MAX_RUNS` runs hold a slot (default from RAM and CPUs: 4 on a 512 MB dyno, override with `CODERUNNER_MAX_RUNS`), at most `MAX_RUNS_PER_CLIENT` (2) per connection. A connection may have `MAX_PROJECTS_PER_CLIENT` (20) runs, running or waiting.
+- A run needs a slot for `compile`, `run` and `exec` and keeps it until `remove_project`. A compile command `none` needs none, the slot is then taken for `exec`. At most `MAX_RUNS_PER_CLIENT` (2) runs per connection hold a slot, at most `MAX_RUNS` on the server (two per CPU, `CODERUNNER_MAX_RUNS`). A connection may have `MAX_PROJECTS_PER_CLIENT` (20) runs, running or waiting.
+- Slots are limited by memory: every run has a weight in MB, and the weights of all runs with a slot have to fit into `capacity()`: 85 % of the memory (`CODERUNNER_MEMORY_MB`, default the limit of the container), less what everything else uses. So many light runs (assembler, C) or a few heavy ones (dotnet, kotlinc) run at once.
+- The weight starts as an estimate from the command (`weights.py`: the heaviest program in it, a compiled `./program` counts as `NATIVE`, an unknown program as `DEFAULT`) and changes with the phase: the compiler, then the program. After `SETTLE` seconds `measure_memory` replaces it once a second by what the processes of the run really use (PSS of all processes with a working directory in the project folder). A lighter run may overtake one that does not fit, until that one has waited 15 s.
+- `WEIGHTS` in `weights.py` is measured: `tools/measure_weights.py` runs every example of `README.md` in a container with the memory of the production server and prints the table. Run it again after changing the image or adding a language; `tests/test_weights.py` fails if a program of a README macro has no weight.
 - Free slots go to the connection that was served least recently, so one client with many queued runs does not hold up the others.
 - With a free slot the work runs in the thread of the connection, as before. A run that had to wait runs in a thread of its own (`work`), and the client gets a `stdout` message that the server is busy; it is sent as output so that old copies of the template show it.
 - While runs wait, a run without input or output for `IDLE_LIMIT` seconds (30, `CODERUNNER_IDLE_LIMIT`) is stopped with an error (`evict`). Without it a few programs waiting for input would block all slots for 300 s. A run in `compile` or `run` is `busy` and never evicted.
 - The run time limit itself is the `timeout -k 5 300` of the sandbox prefix (60 s for `dotnet run`); when it fires, the run ends and frees its slot.
-- `tests/run.sh` starts a second server with 2 slots and a 3 s idle limit for the queue tests (`QUEUE_URL`); `e2e.py` skips them against any other server.
+- `tests/run.sh` starts a second server with 2 slots and a 3 s idle limit for the queue tests (`QUEUE_URL`) and a third one with 300 MB for the test of the weights (`MEMORY_URL`); `e2e.py` skips them against any other server.
 
 The plain string `"ping"` is a keepalive that the client sends every 15 s. Non-WebSocket HTTP requests get a `200 OK` (Heroku health check; see `NewWebSocketHandler.handshake`).
 

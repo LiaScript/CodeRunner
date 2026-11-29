@@ -311,11 +311,11 @@ def client(url, runs, events):
     ws.close()
 
 
-def together(*clients):
+def together(url, *clients):
     '''Run clients ({name: script}) on connections of their own, each 0.5 s after the one before.'''
     events, threads = [], []
     for runs in clients:
-        threads.append(threading.Thread(target=client, args=(QUEUE_URL, runs, events)))
+        threads.append(threading.Thread(target=client, args=(url, runs, events)))
         threads[-1].start()
         time.sleep(0.5)
     for thread in threads:
@@ -328,7 +328,7 @@ QUEUE_URL = os.environ.get("QUEUE_URL")
 
 if QUEUE_URL:
     # six runs of one client must not hold up the single run of a second client
-    events = together({"a%d" % i: "sleep 1\necho done" for i in range(1, 7)}, {"b1": "echo done"})
+    events = together(QUEUE_URL, {"a%d" % i: "sleep 1\necho done" for i in range(1, 7)}, {"b1": "echo done"})
     stops = [name for name, kind, _ in events if kind == "stop"]
     check("queue: all runs finish", sorted(stops) == ["a1", "a2", "a3", "a4", "a5", "a6", "b1"], stops)
     check("queue: clients take turns", "b1" in stops[:4], stops)
@@ -336,12 +336,27 @@ if QUEUE_URL:
           [e for e in events if e[1] == "out"][:3])
 
     # two idle runs hold both slots: the one that is idle longest makes room after the idle limit
-    events = together({"idle": "cat", "sleeper": "sleep 8"}, {"late": "echo done"})
+    events = together(QUEUE_URL, {"idle": "cat", "sleeper": "sleep 8"}, {"late": "echo done"})
     errors = {name: text for name, kind, text in events if kind == "stop"}
     check("queue: idle run makes room", not any(kind == "unexpected" for _, kind, _ in events)
           and "without input or output" in errors.get("idle", "")
           and errors.get("late") == "" and errors.get("sleeper") == ""
           and any(name == "late" and "done" in text for name, kind, text in events if kind == "out"), events)
+
+# The weights: a server with 300 MB (tests/run.sh), of which 255 MB are for runs
+MEMORY_URL = os.environ.get("MEMORY_URL")
+
+if MEMORY_URL:
+    # A program without a weight counts 64 MB when it starts, so the fourth one has to
+    # wait. After 3 s the others are measured, a `sleep` needs next to nothing, and it
+    # starts although all of them still run. By slots alone it would take 16 s.
+    start = time.time()
+    events = together(MEMORY_URL, *[{"m%d" % i: "sleep 8\necho done"} for i in range(1, 5)])
+    errors = {name: text for name, kind, text in events if kind == "stop"}
+    check("weights: runs are admitted by estimated, then by measured memory",
+          errors == {"m1": "", "m2": "", "m3": "", "m4": ""} and time.time() - start < 14
+          and any(name == "m4" and "server is busy" in text for name, kind, text in events if kind == "out"),
+          [time.time() - start, events])
 
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)

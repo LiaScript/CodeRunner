@@ -18,6 +18,7 @@ from websocket_server import WebsocketServer, WebSocketHandler
 import pexpect
 import compiler
 import versions
+import weights
 from scheduler import Scheduler
 from compiler.helper import run_command, prefix, sandboxed, escape_ansi
 import fnmatch
@@ -38,11 +39,8 @@ MAX_MESSAGE_SIZE = 4 * 1024 * 1024
 MAX_OUTPUT_SIZE = 2 * 1024 * 1024
 
 
-def default_max_runs() -> int:
-    '''
-    Runs the server can carry at once: about 128 MB each and two per CPU,
-    which gives 4 on a dyno with 512 MB.
-    '''
+def memory_limit() -> int:
+    '''Memory of this container or machine in MB.'''
 
     memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
@@ -53,17 +51,29 @@ def default_max_runs() -> int:
         except (OSError, ValueError):  # not this cgroup version, or "max"
             pass
 
-    return max(2, min(memory // (128 * 2**20), 2 * (os.cpu_count() or 1)))
+    return memory // 2**20
 
 
-# Runs (compile and execution) at once on the whole server and per client; further runs
-# wait in a fair queue, see scheduler.py. While runs wait, a run without input or output
-# for IDLE_LIMIT seconds is stopped. A client may have MAX_PROJECTS_PER_CLIENT runs,
-# running or waiting.
-MAX_RUNS = int(os.environ.get("CODERUNNER_MAX_RUNS") or default_max_runs())
+# Runs (compile and execution) wait in a fair queue for a slot, see scheduler.py.
+# A slot is free while the memory suffices: every run has a weight in MB, estimated from
+# its command (weights.py) and then measured, and all weights together have to fit into
+# MEMORY_SHARE of MEMORY_MB, less what the rest of the system uses. MAX_RUNS limits the
+# number of runs as well, per CPU and for one client; a client may have
+# MAX_PROJECTS_PER_CLIENT runs, running or waiting. While runs wait, a run without input
+# or output for IDLE_LIMIT seconds is stopped.
+MEMORY_MB = int(os.environ.get("CODERUNNER_MEMORY_MB") or memory_limit())
+MEMORY_SHARE = 0.85
+MAX_RUNS = int(os.environ.get("CODERUNNER_MAX_RUNS") or max(2, 2 * (os.cpu_count() or 1)))
 MAX_RUNS_PER_CLIENT = 2
 MAX_PROJECTS_PER_CLIENT = 20
 IDLE_LIMIT = float(os.environ.get("CODERUNNER_IDLE_LIMIT") or 30)
+
+# For this long a starting program counts with its estimated weight, then as measured.
+SETTLE = 3
+
+# No estimate is larger than this share of the memory for runs: a run that claims all
+# of it could only start while nothing else runs.
+LARGEST_ESTIMATE = 0.75
 
 
 def kill_processes_in(directory: str) -> None:
@@ -439,6 +449,7 @@ class Project:
         self.uid: str = uid
         self.dir: str = tempfile.mkdtemp()
         self.filenames: List[str] = []
+        self.sources: str = ""  # names and contents of all files, for the weight of the run
 
         # for the scheduler
         self.client = client
@@ -446,6 +457,13 @@ class Project:
         self.pending: list = []
         self.busy: bool = False
         self.active: float = time.time()
+        self.queued: float = 0
+
+        # memory in MB: the estimate for the command of this phase, set at `weighed`,
+        # and what counts for the scheduler
+        self.estimate: float = weights.DEFAULT
+        self.weighed: float = time.time()
+        self.weight: float = weights.DEFAULT
 
         self.process: Process | None = None
         self.thread: Thread | None = None
@@ -543,6 +561,7 @@ class Project:
            within the predefined temporary folder.'''
 
         self.filenames = []
+        self.sources = "\n".join(filename + "\n" + content for (filename, content) in files)
 
         for (filename, content) in files:
             filepath = os.path.realpath(os.path.join(self.dir, filename))
@@ -640,7 +659,62 @@ def evict(project) -> None:
         remove_project(project.client, project.uid)
 
 
-scheduler = Scheduler(MAX_RUNS, MAX_RUNS_PER_CLIENT, IDLE_LIMIT, evict)
+other_memory: float = 0  # MB used by everything that is not a run, set by measure_memory
+
+
+def capacity() -> float:
+    '''MB that all runs together may use.'''
+
+    return MEMORY_MB * MEMORY_SHARE - other_memory
+
+
+scheduler = Scheduler(MAX_RUNS, MAX_RUNS_PER_CLIENT, IDLE_LIMIT, evict, capacity)
+
+
+def measure_memory() -> None:
+    '''
+    Replace the estimated weights of the running projects by what their processes really
+    use, i.e. all processes with a working directory in the project folder. What the
+    rest uses (the server, compiler servers that stay alive) reduces the capacity.
+    Memory is counted as PSS, which counts shared pages once.
+    '''
+
+    global other_memory
+
+    with scheduler.lock:
+        running = list(scheduler.running)
+
+    folders = [(os.path.realpath(project.dir), project) for project in running]
+    used = {id(project): 0 for project in running}
+    total = 0
+
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+
+        try:
+            with open("/proc/" + pid + "/smaps_rollup", encoding="utf8") as file:
+                pss = next(int(line.split()[1]) for line in file if line.startswith("Pss:"))
+
+            cwd = os.readlink("/proc/" + pid + "/cwd")
+        except (OSError, StopIteration):
+            continue  # gone, or of another user
+
+        total += pss
+
+        for folder, project in folders:
+            if cwd == folder or cwd.startswith(folder + os.sep):
+                used[id(project)] += pss
+                break
+
+    now = time.time()
+
+    for project in running:
+        # a young program may still grow up to its estimate
+        floor = project.estimate if now - project.weighed < SETTLE else 1
+        project.weight = max(used[id(project)] / 1024, floor)
+
+    other_memory = (total - sum(used.values())) / 1024
 
 
 def report(client, uid, error) -> None:
@@ -798,8 +872,21 @@ def message_received(client, _, message) -> None:
         response = {"ok": True, "uid": message["uid"], "service": "data"}
         server.send_message(client, json.dumps(response))
 
-    if any(key in message for key in ("compile", "run", "exec")):
+    commands = [message[key] for key in ("compile", "run", "exec") if key in message]
+
+    commands = [command for command in commands if not command.strip().startswith("none")]
+
+    if "compile" in message and not commands:
+        work(client, message)  # nothing to compile: answered at once, the slot is taken for exec
+    elif commands:
         project = client["project"][message["uid"]]
+
+        # the weight of this phase: the compiler, then the program
+        project.estimate = min(max(weights.estimate(command, project.sources) for command in commands),
+                               MEMORY_MB * MEMORY_SHARE * LARGEST_ESTIMATE)
+        project.weighed = time.time()
+        project.weight = project.estimate
+
         queue = scheduler.queue_length(project)
 
         if queue:
@@ -876,13 +963,19 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG)
 
     def tick():
-        # time alone can make a run idle long enough to give up its slot
+        # measured weights and time alone (idle runs) can make room for waiting runs
         while True:
             time.sleep(1)
-            scheduler.dispatch()
+
+            try:
+                measure_memory()
+                scheduler.dispatch()
+            except Exception as error:
+                logging.warning("tick failed: %s", error)
 
     Thread(target=tick, daemon=True).start()
 
-    logging.info("starting server on %s:%s, at most %d runs at once", HOST, PORT, MAX_RUNS)
+    logging.info("starting server on %s:%s, %d MB of memory for at most %d runs at once",
+                 HOST, PORT, MEMORY_MB * MEMORY_SHARE, MAX_RUNS)
 
     server.run_forever()

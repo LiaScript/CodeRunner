@@ -7,16 +7,25 @@ until it is released. Waiting projects are served in turns: the next free slot g
 the client that was served least recently, so a client with a hundred queued runs cannot
 hold up the others.
 
+Projects have a weight, the memory they are expected to need. A project gets a slot only
+while the weights of all projects with a slot fit into `capacity()`, so many light or a
+few heavy projects run at once. A lighter project may overtake one that does not fit,
+until that one has waited for `patience` seconds. A single project always gets a slot.
+
 While projects wait, a project that holds a slot without activity for `idle_limit`
 seconds is evicted: a few forgotten interactive programs must not block the server for
 the whole run time limit.
 
 A project is any object with the attributes `client_id`, `pending` (a list), `busy`
-(True while it must not be evicted) and `active` (time of its last activity).
+(True while it must not be evicted), `active` (time of its last activity), `weight`
+and `queued` (set here, the time it started to wait).
 '''
 
 import threading
 import time
+
+# An idle project below this weight is not worth evicting for a lack of memory.
+MIN_EVICT = 16
 
 
 def run_all(works) -> None:
@@ -25,11 +34,14 @@ def run_all(works) -> None:
 
 
 class Scheduler:
-    def __init__(self, max_runs: int, per_client: int, idle_limit: float, evict):
+    def __init__(self, max_runs: int, per_client: int, idle_limit: float, evict,
+                 capacity=lambda: float("inf"), patience: float = 15):
         self.max_runs = max_runs
         self.per_client = per_client
         self.idle_limit = idle_limit
         self.evict = evict          # called with a project that has to give up its slot
+        self.capacity = capacity    # weight that all projects with a slot may have together
+        self.patience = patience
 
         self.lock = threading.Lock()
         self.running = []           # projects that hold a slot
@@ -50,6 +62,7 @@ class Scheduler:
                 project.pending.append(work)
 
                 if project not in self.waiting:
+                    project.queued = time.time()
                     self.waiting.append(project)
 
         if holds_slot:
@@ -83,7 +96,8 @@ class Scheduler:
                 return 0
 
             free = (not self.waiting and len(self.running) < self.max_runs
-                    and self._load().get(project.client_id, 0) < self.per_client)
+                    and self._load().get(project.client_id, 0) < self.per_client
+                    and self._fits(project))
 
             return 0 if free else len(self.waiting) + (project not in self.waiting)
 
@@ -132,6 +146,11 @@ class Scheduler:
 
         return mine is not None
 
+    def _fits(self, project) -> bool:
+        '''Enough capacity for the weight of the project? A single project always fits.'''
+
+        return not self.running or project.weight <= self.capacity() - sum(p.weight for p in self.running)
+
     def _load(self) -> dict:
         load = {}
 
@@ -147,10 +166,18 @@ class Scheduler:
             return None
 
         load = self._load()
-        ready = [p for p in self.waiting if load.get(p.client_id, 0) < self.per_client]
+        now = time.time()
 
-        # min() returns the first of equals, so a client's own projects stay in order
-        return min(ready, key=lambda p: self.served.get(p.client_id, 0), default=None)
+        # sorted() is stable, so a client's own projects stay in order
+        for project in sorted((p for p in self.waiting if load.get(p.client_id, 0) < self.per_client),
+                              key=lambda p: self.served.get(p.client_id, 0)):
+            if self._fits(project):
+                return project
+
+            if now - project.queued > self.patience:
+                return None  # nothing lighter overtakes it any more
+
+        return None
 
     def _idle(self):
         '''
@@ -159,12 +186,21 @@ class Scheduler:
         '''
 
         load = self._load()
-        full = len(self.running) >= self.max_runs
-        blocked_clients = {p.client_id for p in self.waiting}
-        others = full and any(load.get(p.client_id, 0) < self.per_client for p in self.waiting)
         limit = time.time() - self.idle_limit
+        idle = [p for p in self.running if not p.busy and p.active < limit]
 
-        idle = [p for p in self.running
-                if not p.busy and p.active < limit and (others or p.client_id in blocked_clients)]
+        # a client at its own limit makes room itself
+        capped = {p.client_id for p in self.waiting if load.get(p.client_id, 0) >= self.per_client}
+        own = [p for p in idle if p.client_id in capped]
 
-        return min(idle, key=lambda p: p.active, default=None)
+        if own:
+            return min(own, key=lambda p: p.active)
+
+        if all(p.client_id in capped for p in self.waiting):
+            return None
+
+        # the others wait for a slot, then the longest idle project goes, or for memory
+        if len(self.running) >= self.max_runs:
+            return min(idle, key=lambda p: p.active, default=None)
+
+        return max((p for p in idle if p.weight >= MIN_EVICT), key=lambda p: p.weight, default=None)
