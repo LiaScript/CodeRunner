@@ -145,16 +145,18 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
 ##################################################################################
 ### JAVA
 #RUN apt-get install -y default-jdk
-RUN curl -O https://download.oracle.com/java/25/latest/jdk-25_linux-x64_bin.deb \
-    && dpkg -i jdk-25_linux-x64_bin.deb \
-    && rm jdk-25_linux-x64_bin.deb
+ARG JDK_VERSION=25.0.5.1
+RUN curl -fO https://download.oracle.com/java/25/archive/jdk-${JDK_VERSION}_linux-x64_bin.deb \
+    && dpkg -i jdk-${JDK_VERSION}_linux-x64_bin.deb \
+    && rm jdk-${JDK_VERSION}_linux-x64_bin.deb
 
 ### Julia
-# The juliaup launcher looks in $HOME, which is not /root on Heroku (non-root user),
-# so the toolchain is moved to /opt and the real binary is linked.
-RUN curl -fsSL https://install.julialang.org | sh -s -- -y \
-    && mv /root/.julia/juliaup/julia-*/ /opt/julia \
-    && rm -rf /root/.juliaup /root/.julia/juliaup \
+# Plain release tarball in /opt: launchers like juliaup look in $HOME, which is not /root
+# on Heroku (non-root user).
+ARG JULIA_VERSION=1.13.4
+RUN curl -fsSL "https://julialang-s3.julialang.org/bin/linux/x64/${JULIA_VERSION%.*}/julia-${JULIA_VERSION}-linux-x86_64.tar.gz" \
+        | tar -xz -C /opt \
+    && mv /opt/julia-${JULIA_VERSION} /opt/julia \
     && chmod -R a+rX /opt/julia \
     && ln -s /opt/julia/bin/julia /usr/local/bin/julia
 
@@ -165,18 +167,20 @@ RUN curl -fLO https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz
     && mv zig-linux-x86_64-0.14.0/ /opt/ \
     && ln -s /opt/zig-linux-x86_64-0.14.0/zig /usr/local/bin/zig
 
-### Nim (same as Julia: real binary in /opt, the choosenim shim needs $HOME)
-RUN curl -O https://nim-lang.org/choosenim/init.sh -sSf \
-    && sh init.sh -y \
-    && rm init.sh \
-    && mv /root/.choosenim/toolchains/nim-*/ /opt/nim \
-    && rm -rf /root/.choosenim /root/.nimble /opt/nim/doc /opt/nim/tests \
+### Nim (release tarball in /opt, same reason as Julia)
+ARG NIM_VERSION=2.4.2
+RUN curl -fsSL "https://nim-lang.org/download/nim-${NIM_VERSION}-linux_x64.tar.xz" | tar -xJ -C /opt \
+    && mv /opt/nim-${NIM_VERSION} /opt/nim \
+    && rm -rf /opt/nim/doc /opt/nim/tests \
     && chmod -R a+rX /opt/nim \
     && ln -s /opt/nim/bin/nim /usr/local/bin/nim
 
 ## V-lang
-RUN git clone https://github.com/vlang/v && \
-    cd v &&\
+ARG V_COMMIT=90a23fabda5cd0d1942029579bce1f5e6e0ede34
+RUN git init v && \
+    cd v && \
+    git fetch --depth 1 https://github.com/vlang/v ${V_COMMIT} && \
+    git checkout FETCH_HEAD && \
     make && \
     ./v symlink && \
     rm -rf .git vc
@@ -198,11 +202,17 @@ RUN pip3 install --no-cache-dir --upgrade meson \
     mistralai
 
 ### Clojure
-RUN curl -L -O https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh \
+# Config and Maven repository outside of $HOME, otherwise every run downloads the jars again.
+ARG CLOJURE_VERSION=1.12.7.1681
+ENV CLJ_CONFIG=/opt/clojure
+RUN mkdir -p /opt/clojure \
+    && echo '{:mvn/local-repo "/opt/m2"}' > /opt/clojure/deps.edn \
+    && curl -fL -O https://github.com/clojure/brew-install/releases/download/${CLOJURE_VERSION}/linux-install.sh \
     && chmod +x linux-install.sh \
     && ./linux-install.sh \
     && rm linux-install.sh \
-    && clojure -e "(println \"First run clojure to install libs...\")"
+    && clojure -e "(println \"First run clojure to install libs...\")" \
+    && chmod -R a+rwX /opt/clojure /opt/m2
 
 ### APL
 RUN curl -O https://www.dyalog.com/uploads/php/download.dyalog.com/download.php?file=19.0/linux_64_19.0.50027_unicode.x86_64.deb \
@@ -264,15 +274,32 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ### Kotlin (modern release, compatible with JDK 25)
-RUN KOTLIN_VERSION=$(curl -s https://api.github.com/repos/JetBrains/kotlin/releases/latest \
-        | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'].lstrip('v'))") \
-    && curl -L "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" \
+ARG KOTLIN_VERSION=2.4.21
+RUN curl -fL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" \
         -o /tmp/kotlin.zip \
     && python3 -c "import zipfile; zipfile.ZipFile('/tmp/kotlin.zip').extractall('/opt/')" \
     && rm /tmp/kotlin.zip \
     && chmod +x /opt/kotlinc/bin/* \
     && ln -sf /opt/kotlinc/bin/kotlinc /usr/local/bin/kotlinc \
     && ln -sf /opt/kotlinc/bin/kotlin /usr/local/bin/kotlin
+
+### .NET (C#, F#)
+# NuGet packages outside of $HOME and restored once, so a build needs no network.
+# NuGetAudit (an MSBuild property set from the environment) is off, otherwise every
+# restore fetches the vulnerability database from nuget.org.
+# The projects match the @LIA.dotnet and @LIA.fsharp templates in README.md.
+ENV NUGET_PACKAGES=/opt/nuget NuGetAudit=false DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+RUN mkdir -p /tmp/cs /tmp/fs \
+    && cd /tmp/cs \
+    && printf 'Console.WriteLine("warm-up");\n' > Program.cs \
+    && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>\n' > project.csproj \
+    && dotnet build -nologo \
+    && cd /tmp/fs \
+    && printf 'printfn "warm-up"\n' > Program.fs \
+    && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>\n' > project.fsproj \
+    && dotnet build -nologo \
+    && cd / && rm -rf /tmp/cs /tmp/fs /root/.dotnet /root/.local/share/NuGet \
+    && chmod -R a+rwX /opt/nuget
 
 ### Gleam (JavaScript target, executed with Bun)
 # Ubuntu 22.04 ships Erlang/OTP 24 and Node.js 12, both too old for current Gleam.
