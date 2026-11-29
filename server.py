@@ -15,7 +15,7 @@ import coloredlogs
 from websocket_server import WebsocketServer, WebSocketHandler
 import pexpect
 import compiler
-from compiler.helper import run_command, prefix, escape_ansi
+from compiler.helper import run_command, prefix, sandboxed, escape_ansi
 import fnmatch
 from socketserver import TCPServer
 
@@ -350,7 +350,7 @@ class Project:
         Directly run a subprocess and wait for the output.
         '''
 
-        output = run_command(prefix + cmd, self.dir)
+        output = run_command(sandboxed(cmd), self.dir)
 
         if len(output.stderr) > 0:
             return {"ok": False,

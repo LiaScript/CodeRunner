@@ -3,11 +3,21 @@ Custom Helper functions and response and problem types...
 '''
 
 import re
+import shlex
 import subprocess
 from typing import Tuple, List, Any, TypedDict
 
 
 prefix = "firejail --noroot --private --quiet --cpu=1 --nonewprivs --nogroups --nice=19 --hostname=host --net=none --no3d --nosound --x11=none --rlimit-cpu=1 -- timeout 300 "
+
+
+def sandboxed(cmd: str) -> str:
+    '''
+    Wrap a whole command line in the sandbox. Without `sh -c`, the shell would
+    only sandbox the part before the first `;`, `&&` or `|`.
+    '''
+
+    return prefix + "sh -c " + shlex.quote(cmd)
 
 
 Problem = TypedDict("Problem", {"file": str,
