@@ -20,10 +20,27 @@ from websocket import create_connection
 URL = sys.argv[1] if len(sys.argv) > 1 else "ws://localhost:4000/"
 
 
+def keep_alive(ws):
+    '''
+    Ping like the client in README.md does. The Heroku router closes a connection after
+    55 s without data, which a slow compilation right after a cold start can exceed.
+    '''
+    def ping():
+        while ws.connected:
+            time.sleep(15)
+            try:
+                ws.send("ping")
+            except Exception:
+                return
+
+    threading.Thread(target=ping, daemon=True).start()
+    return ws
+
+
 def case(files, compile_cmd, exec_cmd, timeout=180, ws=None):
     '''One run. It uses its own connection, unless one is passed in, which then stays open.'''
     own = ws is None
-    ws = ws or create_connection(URL, timeout=timeout)
+    ws = ws or keep_alive(create_connection(URL, timeout=timeout))
     uid = uuid.uuid4().hex
     ws.send(json.dumps({"uid": uid, "data": files}))
     assert json.loads(ws.recv())["service"] == "data"
