@@ -150,10 +150,13 @@ RUN curl -O https://download.oracle.com/java/25/latest/jdk-25_linux-x64_bin.deb 
     && rm jdk-25_linux-x64_bin.deb
 
 ### Julia
+# The juliaup launcher looks in $HOME, which is not /root on Heroku (non-root user),
+# so the toolchain is moved to /opt and the real binary is linked.
 RUN curl -fsSL https://install.julialang.org | sh -s -- -y \
-    && echo 'export PATH="$PATH:/root/.juliaup/bin"' >> /etc/profile \
-    && echo 'export PATH="$PATH:/root/.juliaup/bin"' >> /root/.bashrc \
-    && ln -s /root/.juliaup/bin/julia /usr/local/bin/julia
+    && mv /root/.julia/juliaup/julia-*/ /opt/julia \
+    && rm -rf /root/.juliaup /root/.julia/juliaup \
+    && chmod -R a+rX /opt/julia \
+    && ln -s /opt/julia/bin/julia /usr/local/bin/julia
 
 ### Zig
 RUN curl -fLO https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz \
@@ -162,12 +165,14 @@ RUN curl -fLO https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz
     && mv zig-linux-x86_64-0.14.0/ /opt/ \
     && ln -s /opt/zig-linux-x86_64-0.14.0/zig /usr/local/bin/zig
 
-### Nim
+### Nim (same as Julia: real binary in /opt, the choosenim shim needs $HOME)
 RUN curl -O https://nim-lang.org/choosenim/init.sh -sSf \
     && sh init.sh -y \
-    && ln -s /root/.nimble/bin/nim /usr/local/bin/nim \
     && rm init.sh \
-    && rm -rf /root/.choosenim/downloads /root/.choosenim/toolchains/*/doc /root/.choosenim/toolchains/*/tests
+    && mv /root/.choosenim/toolchains/nim-*/ /opt/nim \
+    && rm -rf /root/.choosenim /root/.nimble /opt/nim/doc /opt/nim/tests \
+    && chmod -R a+rX /opt/nim \
+    && ln -s /opt/nim/bin/nim /usr/local/bin/nim
 
 ## V-lang
 RUN git clone https://github.com/vlang/v && \
