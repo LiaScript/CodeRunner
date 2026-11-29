@@ -6,5 +6,4 @@ services:
     ports:
       - '4000:8000'
     environment:
-      - CODERUNNER_HOST=0.0.0.0
-      - CODERUNNER_PORT=6000
+      - PORT=8000

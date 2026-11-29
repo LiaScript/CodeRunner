@@ -1,0 +1,68 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+CodeRunner is a Python WebSocket server that compiles and runs code snippets for [LiaScript](https://liascript.github.io) courses. It has two halves that must stay in sync:
+
+- **Server** (`server.py` + `compiler/`): receives source files over a WebSocket, compiles them, and streams the running process's stdout back.
+- **Client** (`README.md`): the README is itself a LiaScript template. Its HTML-comment header defines `window.CodeRunner` (the WebSocket client, including the hardcoded server URL) and the `@LIA.eval` / `@LIA.<language>` macros that courses `import:`. The "Implementation" section near the end of the README repeats that header code for copy-paste, so keep both copies identical when you change either.
+
+## Running
+
+There is no linter config or build step. The tests are end-to-end tests against a Docker image.
+
+```bash
+pip3 install -r requirements.txt
+python3 server.py --port 4000 --host 0.0.0.0   # or set CODERUNNER_PORT / PORT, CODERUNNER_HOST (default 0.0.0.0:8000)
+
+docker build -t liascript/coderunner .           # full image with every language toolchain (large, slow)
+docker run -p 4000:4000 -e PORT=4000 liascript/coderunner
+
+tests/run.sh liascript/coderunner                # all tests (tests/e2e.py) against an image
+```
+
+The Docker `CMD` passes `--port $PORT`, so `PORT` must be set. Running exec commands outside the container needs `firejail` installed, because every command is prefixed with it.
+
+`tests/run.sh` starts the server like Heroku does: as a non-root user with `HOME=/coderunner` and no access to `/root`. Tests that pass as root can fail there. A test is one `hello(...)` line in `tests/e2e.py`; run a subset by commenting out lines or by calling `python3 tests/e2e.py ws://host:port/` against any running server (needs `websocket-client`).
+
+To test by hand, point a course at `ws://localhost:4000/` (the commented-out `CodeRunner.init(...)` lines in the README header), or send JSON messages from any WebSocket client.
+
+## WebSocket protocol (`server.py: message_received`)
+
+Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project` owns a `tempfile.mkdtemp()` directory, which is deleted when the client disconnects. One JSON message may hold several of these keys, handled in this order:
+
+- `data`: a list of `[filename, content]` pairs, written into the project dir. Reply: `service: "data"`.
+- `compile`: a command string, sent to `compiler.run`. Reply: `service: "compile"` with `ok`, `message` and `problems`.
+- `run`: a blocking `subprocess.run`. Reply: `service: "run"`.
+- `exec` (+ `filter`, a glob or null): starts a `pexpect` process in a thread and streams `service: "stdout"` chunks. When the process ends it sends `service: "stop"`, which carries the base64 images, videos and `filter`-matched files found in the project dir.
+- `stdin`: queued and sent to the running process.
+- `stop`: kills the process.
+
+The plain string `"ping"` is a keepalive that the client sends every 15 s. Non-WebSocket HTTP requests get a `200 OK` (Heroku health check; see `NewWebSocketHandler.handshake`).
+
+The client flow (in the README `@LIA.eval_` macro) is `data` → `compile` → `exec`. The compile command `none` skips compilation.
+
+## Compiler dispatch (`compiler/`)
+
+`compiler/compiler.py: run` picks a language module **by the prefix of the compile command** (`gcc `, `javac `, `rustc `, `cobc `, …). Each module (`compiler/<lang>.py`) runs the compiler and parses its output into `Problem` dicts (`file`, `type`, `row` 0-based, `col`, `text`). `formatting()` then groups these per file, in the order of the `files` list, so the LiaScript editor can annotate the right code block. `helper.c_like_find_all` handles the common `file:row:col: error: msg` format.
+
+Unknown compile commands fall through to a generic path where any stderr output means failure. To add proper error annotation for a language, add a module and a prefix branch in `compiler.py`.
+
+Sandboxing, in `compiler/helper.py`: `exec` runs under `prefix` (`firejail --net=none --rlimit-cpu=1 ... timeout 300`); `compile` and `run` go through `sandboxed()`, which wraps the whole command line in `prefix + sh -c '…'` so that commands after `;`, `&&` or `|` are covered too. `dotnet` exec is special-cased in `Project.exec` to use only `timeout 60 nice -19`. **Inside Docker, firejail silently does nothing** (no network isolation, no CPU limit, locally and on Heroku); only `timeout 300` takes effect. The container is the only real isolation.
+
+## Adding or fixing a language
+
+This usually touches three places:
+1. `Dockerfile`: install the toolchain (apt list, or a dedicated `RUN` block for tools not packaged on Ubuntu 22.04).
+2. `README.md` header: add the `@LIA.<lang>` shortcut, which is `@LIA.eval(\`["file"]\`, \`compile cmd\`, \`run cmd\`)`. Add an `_withShell` variant for REPLs. Also add a `### Lang : \`@LIA.<lang>\`` example section under "Languages", and mirror the header change in the "Implementation" section.
+3. Optionally `compiler/<lang>.py` + a dispatch branch for error parsing.
+
+## Toolchains and Heroku
+
+Heroku runs the container as a non-root user with `HOME=/coderunner`. Install toolchains outside of `/root` (in `/opt` or `/usr/local/bin`) and keep caches and package repositories out of `$HOME`, or they are missing or downloaded again on every run. See the Julia, Nim, Clojure (`CLJ_CONFIG`, `:mvn/local-repo`), .NET (`NUGET_PACKAGES`) and Gleam blocks in the `Dockerfile`. Toolchains not from apt are pinned with an `ARG …_VERSION`.
+
+## Deployment
+
+Pushing to the `heroku` branch triggers `.github/workflows/heroku-deploy.yaml`: it builds the image (with the GitHub Actions build cache), runs `tests/run.sh` against it, then pushes and releases it to Heroku. Heroku's registry rejects OCI indexes and attestations, so the build uses `--provenance=false --sbom=false` and `oci-mediatypes=false`; a plain `docker build && docker push` fails with `error from registry: unsupported`. Work happens on `master`, which is merged into `heroku` to deploy. The production URL used by the template is hardcoded in the README header (`window.CodeRunner.init("wss://…herokuapp.com/")`).
