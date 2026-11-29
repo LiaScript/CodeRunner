@@ -31,7 +31,7 @@ To test by hand, point a course at `ws://localhost:4000/` (the commented-out `Co
 
 ## WebSocket protocol (`server.py: message_received`)
 
-Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project` owns a `tempfile.mkdtemp()` directory, which is deleted when the client disconnects. One JSON message may hold several of these keys, handled in this order:
+Each client gets a dict of `Project`s keyed by the message `uid`. Each `Project` owns a `tempfile.mkdtemp()` directory. A project lives for one run (the client uses a new `uid` per run): `remove_project` deletes it when the run has finished, failed to compile, raised an error or was stopped, and when the client disconnects. A `stdin` or `stop` for an unknown `uid` does not create a project. One JSON message may hold several of these keys, handled in this order:
 
 - `data`: a list of `[filename, content]` pairs, written into the project dir. Reply: `service: "data"`.
 - `compile`: a command string, sent to `compiler.run`. Reply: `service: "compile"` with `ok`, `message` and `problems`.
@@ -44,6 +44,8 @@ Limits and errors:
 
 - Returned images, videos and files are limited to `MAX_FILE_SIZE` (10 MB) each and `MAX_TOTAL_SIZE` (25 MB) per run, because they are held in memory as base64. Larger files are skipped and named in the `error` of the `stop` message. The dyno has 512 MB of RAM.
 - File names in `data` must stay inside the project dir (no absolute paths, no `../`).
+- A run is stopped after `MAX_OUTPUT_SIZE` (2 MB) of output. A message larger than `MAX_MESSAGE_SIZE` (4 MB) closes the connection; the limit sits in `NewWebSocketHandler.read_bytes`, because the library reads a message as a whole.
+- Removing a project calls `kill_processes_in`: it kills every process whose working directory is inside the project dir, which also catches programs that detached with `setsid` or `nohup`.
 - `safe_message_received` wraps the handler: an exception does not end the connection, it is answered as `service: "stop"` with `ok: false` and `error`, which the client shows and which ends the run.
 - `Process.read_line` waits up to 50 ms for output. Do not set that timeout to 0: the loop in `spawn()` then spins on a full core per running program.
 

@@ -2,6 +2,7 @@ from logging import WARNING
 from threading import Thread
 import os
 import shutil
+import signal
 import tempfile
 import json
 import logging
@@ -27,7 +28,54 @@ coloredlogs.install()
 MAX_FILE_SIZE = 10 * 1024 * 1024
 MAX_TOTAL_SIZE = 25 * 1024 * 1024
 
+# An incoming message is read into memory as a whole and unmasked byte by byte in Python:
+# 20 MB cost 125 MB of RAM and slowed down all other clients for more than a second.
+MAX_MESSAGE_SIZE = 4 * 1024 * 1024
+
+# Output of one run, a program in an endless print loop is stopped at this size.
+MAX_OUTPUT_SIZE = 2 * 1024 * 1024
+
+
+def kill_processes_in(directory: str) -> None:
+    '''
+    Kill every process whose working directory is inside of `directory`. This also ends
+    programs that detached from their terminal (setsid, nohup), which a signal to the
+    started process does not reach.
+    '''
+
+    # shortcut: a process that changes its working directory escapes, upgrade to a PID
+    # namespace or cgroup per run once the hosting allows it
+    directory = os.path.realpath(directory)
+
+    for _ in range(3):  # a process may start another one while it is killed
+        found = False
+
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+
+            try:
+                cwd = os.readlink("/proc/" + pid + "/cwd")
+
+                if cwd == directory or cwd.startswith(directory + os.sep):
+                    os.kill(int(pid), signal.SIGKILL)
+                    found = True
+            except OSError:
+                pass
+
+        if not found:
+            break
+
 class NewWebSocketHandler (WebSocketHandler):
+    def read_bytes(self, num):
+        # called by the library with the length of a message before it reads it
+        if num > MAX_MESSAGE_SIZE:
+            logging.warning("refused a message of %d bytes, closing the connection", num)
+            self.keep_alive = False
+            return b""
+
+        return self.rfile.read(num)
+
     def read_http_headers(self):
         headers = {}
         try:
@@ -141,6 +189,7 @@ class Process:
         self.filter = filter_files
         self.budget = MAX_TOTAL_SIZE
         self.skipped: List[str] = []
+        self.output = 0
 
         try:
             self.process = pexpect.spawn(cmd, cwd=current_directory, echo=False, encoding="utf-8")
@@ -195,7 +244,13 @@ class Process:
         '''
         Spawn a new process and listen to stdout as long as the process is alive.
         '''
+        errors = []
+
         while self.read_line() or self.is_alive():
+            if self.output > MAX_OUTPUT_SIZE:
+                errors.append("Stopped, the program printed more than %d MB." % (MAX_OUTPUT_SIZE // 2**20))
+                break
+
             try:
                 if len(self.stdin) > 0:
                     input_string = self.stdin.pop(0)
@@ -209,16 +264,19 @@ class Process:
             except Exception as _:
                 pass
 
-        self.process.close()
+        try:
+            self.process.close()
+        except Exception as _:
+            # destroyed in the meantime by a stop or a disconnect, nothing left to report
+            return
 
         images, videos, files = self.list_images(), self.list_videos(), self.filter_files()
-        error = None
 
         if self.skipped:
-            error = "Not returned, too large (max. %d MB per file, %d MB per run): %s" % (
-                MAX_FILE_SIZE // 2**20, MAX_TOTAL_SIZE // 2**20, ", ".join(self.skipped))
+            errors.append("Not returned, too large (max. %d MB per file, %d MB per run): %s" % (
+                MAX_FILE_SIZE // 2**20, MAX_TOTAL_SIZE // 2**20, ", ".join(self.skipped)))
 
-        self.stop(error, images, videos, files)
+        self.stop("\n".join(errors) or None, images, videos, files)
 
     def encode(self, filename: str) -> str | None:
         '''
@@ -322,6 +380,7 @@ class Process:
             pass
 
         if stdout:
+            self.output += len(stdout)
             self.callback(stdout)
             return True
 
@@ -413,6 +472,8 @@ class Project:
         if self.process:
             self.process.destroy()
 
+        kill_processes_in(self.dir)
+
     def destroy(self):
         '''
         Kill all the process and delete all associated project files.
@@ -422,6 +483,8 @@ class Project:
             self.process.destroy()
         except Exception as _:
             pass
+
+        kill_processes_in(self.dir)
 
         try:
             shutil.rmtree(self.dir)
@@ -494,10 +557,22 @@ def client_left(client, _):
 
     # delete all associated files and kill all running processes
     try:
-        for project in client["project"].values():
+        for project in list(client["project"].values()):
             project.destroy()
     except Exception as err:
         logging.warning("client left with => %s", err)
+
+
+def remove_project(client, uid) -> None:
+    '''
+    A project lives for one run: it is removed with its folder and processes when the
+    run has finished, failed or was stopped. The client uses a new uid for every run.
+    '''
+
+    project = client["project"].pop(uid, None)
+
+    if project:
+        project.destroy()
 
 
 # Called when a client sends a message
@@ -551,6 +626,12 @@ def message_received(client, _, message) -> None:
         return
 
     if not message["uid"] in client["project"]:
+        # a late stdin or stop of a finished run must not create a new project
+        if not any(key in message for key in ("data", "compile", "run", "exec")):
+            if "stop" in message:
+                server.send_message(client, json.dumps({"ok": True, "service": "stop", "uid": message["uid"]}))
+            return
+
         client["project"][message["uid"]] = Project(message["uid"])
 
     if "data" in message:
@@ -563,6 +644,11 @@ def message_received(client, _, message) -> None:
         response = client["project"][message["uid"]].compile(message["compile"])
         response["service"] = "compile"
         server.send_message(client, json.dumps(response))
+
+        if not response["ok"]:
+            # the client ends the run after a failed compilation
+            remove_project(client, message["uid"])
+            return
 
     if "run" in message:
         response = client["project"][message["uid"]].run(message["run"])
@@ -592,7 +678,10 @@ def message_received(client, _, message) -> None:
             if len(files) > 0:
                 resp["files"] = files
 
-            server.send_message(client, json.dumps(resp))
+            try:
+                server.send_message(client, json.dumps(resp))
+            finally:
+                remove_project(client, message["uid"])
 
         client["project"][message["uid"]].exec(message["exec"], message.get("filter"), stdout, stop)
 
@@ -602,6 +691,7 @@ def message_received(client, _, message) -> None:
     if "stop" in message:
         client['project'][message["uid"]].kill()
         server.send_message(client, json.dumps({"ok": True, "service": "stop", "uid": message["uid"]}))
+        remove_project(client, message["uid"])
 
 
 def safe_message_received(client, server_, message) -> None:
@@ -620,8 +710,11 @@ def safe_message_received(client, server_, message) -> None:
         except Exception as _:
             return
 
-        server.send_message(client, json.dumps(
-            {"ok": False, "service": "stop", "uid": uid, "error": "CodeRunner: " + str(error)}))
+        try:
+            server.send_message(client, json.dumps(
+                {"ok": False, "service": "stop", "uid": uid, "error": "CodeRunner: " + str(error)}))
+        finally:
+            remove_project(client, uid)
 
 
 if __name__ == "__main__":
