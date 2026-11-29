@@ -47,6 +47,9 @@ def case(files, compile_cmd, exec_cmd, timeout=180, ws=None):
     ws.send(json.dumps({"uid": uid, "compile": compile_cmd}))
     comp = json.loads(ws.recv())
     out, stop = "", None
+    while comp["service"] == "stdout":  # "the server is busy", when the run has to wait
+        out += comp["data"]
+        comp = json.loads(ws.recv())
     if comp["ok"]:
         ws.send(json.dumps({"uid": uid, "exec": exec_cmd, "filter": None}))
         while True:
@@ -152,6 +155,7 @@ def shell(name, files, exec_cmd, line, expect):
 # Interactive shells: the file prints "started", then the shell has to answer the input
 shell("python3 shell", [["main.py", 'print("started")']], "python3 -i main.py", "print(6 * 7)", "42")
 shell("ruby shell", [["main.rb", 'puts "started"']], "irb --nomultiline -r ./main.rb", "puts 6 * 7", "42")
+shell("coq shell", [["file.v", "Definition started := 1.\nPrint started."]], "coqtop -lv file.v", "Eval compute in 6 * 7.", "42")
 
 # Generic compile path and interpreters
 hello("kotlin", [["main.kt", 'fun main() { println("kotlin ok") }']],
@@ -159,6 +163,31 @@ hello("kotlin", [["main.kt", 'fun main() { println("kotlin ok") }']],
 hello("julia (no re-install)", [["main.jl", 'println("julia ", 1 + 2)']], "none", "julia main.jl", "julia 3", forbid="Installing")
 hello("clojure (no download)", [["main.clj", '(println "clojure ok")']], "none", "clojure -M main.clj", "clojure ok", forbid="Downloading")
 hello("elixir", [["main.exs", 'IO.puts "elixir ok"']], "none", "elixir main.exs", "elixir ok")
+# erlang:halt() ends at once, init:stop() of older templates takes a second
+for end in ("erlang halt", "init stop"):
+    hello("erlang, ends with " + end, [["hello.erl", '-module(hello).\n-export([hello/0]).\nhello() -> io:format("erlang ok~n").']],
+          "erlc hello.erl", "erl -noshell -s hello hello -s " + end, "erlang ok")
+hello("selectscript", [["main.s2", 'print("selectscript ok");']], "none", "S2c -x main.s2", "selectscript ok")
+c, o, _ = case([["main.kt", 'fun main() { println(missing) }']], "kotlinc main.kt -include-runtime -d main.jar", "java -jar main.jar")
+check("kotlin error stops the run", not c["ok"] and "unresolved reference" in c["message"], c)
+
+# Nim keeps its cache by the name of the source file, which is main.nim for everybody.
+# Users who compile at the same moment have to get their own program all the same.
+programs = {}
+
+
+def nim(user):
+    programs[user] = case([["main.nim", 'proc who(): string = "program of user %d"\necho who()' % user]], "nim c main.nim", "./main")
+
+
+threads = [threading.Thread(target=nim, args=(user,)) for user in range(8)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+check("nim: users at the same moment get their own program",
+      all(user in programs and programs[user][0]["ok"] and "program of user %d" % user in programs[user][1] for user in range(8)),
+      [[c["ok"], o[-60:]] for c, o, _ in programs.values()])
 hello("apl", [["main.apl", "⎕←+/⍳10\n"]], "none", "dyalog -script main.apl", "55")
 hello("python opencv (contrib)", [["main.py", "import cv2\nprint('cv2', hasattr(cv2, 'xfeatures2d'))"]],
       "none", "python3 main.py", "cv2 True")

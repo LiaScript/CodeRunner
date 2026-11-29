@@ -341,18 +341,83 @@ RUN mkdir -p /opt/gleam-template/src && cd /opt/gleam-template \
 # numpy starts one BLAS thread per CPU, and they spin while they wait: a plot with
 # matplotlib took 1.7 s of CPU time for 0.3 s of work. One thread: 0.3 s.
 # The Erlang VM (Erlang, Elixir) lets its schedulers spin as well: 0.5 s -> 0.2 s.
+# Coq sets the minor heap of OCaml to 256 MB, unless OCAMLRUNPARAM is set, and fills
+# it before the first collection: 290 MB for a small proof. With 8 MB (1M words) it
+# is 146 MB, for a quarter more CPU time (0.19 -> 0.24 s). Programs in OCaml get
+# 8 MB instead of their default of 2 MB.
+# The Q# package reports its usage to Microsoft and waits for that at the end of
+# every run: 0.83 s instead of 0.12 s.
 ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
-    ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none"
+    ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
+    OCAMLRUNPARAM=s=1M \
+    QSHARP_PYTHON_TELEMETRY=none
 
-# The compilers on the JVM are short runs: the serial GC and only the fast JIT (C1) halve
-# their CPU time, and kotlinc gets a heap of 256 MB instead of 512 MB. These are wrappers
-# for the compilers only, programs of the users keep the defaults of the JVM.
-RUN JVM="-XX:+UseSerialGC -XX:TieredStopAtLevel=1" \
+# Not a tuning, a fix: Nim keeps the C files and objects of a build in a cache that is
+# named after the source file, ~/.cache/nim/main_d for every main.nim. Users who
+# compile at the same moment overwrite the files of each other there: of 48 builds by
+# 8 users 25 failed and 17 produced the program of somebody else. So every run gets
+# a cache in its own folder, which is removed with it. It costs 0.2 s of CPU time per
+# build (0.4 -> 0.6 s), because the standard library is compiled every time.
+RUN printf '\n# CodeRunner: one cache per run, see the Dockerfile\nswitch("nimcache", projectDir() & "/nimcache")\n' >> /opt/nim/config/config.nims
+
+# The compilers on the JVM are short runs. Two things make them cheaper, both only for
+# the compilers: programs of the users keep the defaults of the JVM.
+#  - The serial GC and only the fast JIT (C1) halve their CPU time, and kotlinc gets a
+#    heap of 256 MB instead of 512 MB.
+#  - An AOT cache (JDK 25, -XX:AOTCache): a file with the classes of the compiler as
+#    they are in memory after loading and linking. One training run each writes it
+#    here, every later start maps it instead of reading the classes from the jar, and
+#    runs at the same time share it. A cache that does not fit a start (another
+#    class path, like Clojure with a deps.edn of the course, or other options) is not
+#    used. The JVM says so in the output of the program, hence -Xlog:aot=off.
+# kotlinc is started directly, not through its script: that loads the compiler with a
+# preloader, which reads the whole jar into memory and uses a class loader of its own
+# that the cache does not cover. Without the preloader alone: 396 -> 203 MB.
+# shortcut: the options -J... and -D... of the script of kotlinc do not reach the JVM,
+#           upgrade when a course needs them (JAVA_OPTS works).
+# Clojure and SelectScript run the program of the user in the same JVM: Clojure only
+# gets the cache, SelectScript (S2c) only the flags, which also help its programs
+# (the example of the README: 3.5 -> 2.6 s of CPU time), a cache does nothing for it.
+# --enable-native-access keeps JDK 25 from printing four lines of warning about JNA
+# into the output of every SelectScript program.
+#
+#   one compile      CPU time        memory           cache in the image
+#   kotlinc       2.7 -> 1.3 s    396 -> 197 MB       93 MB
+#   scalac        1.2 -> 0.9 s    173 -> 141 MB       48 MB
+#   javac         0.4 -> 0.2 s     75 ->  58 MB       23 MB
+#   clojure       0.5 -> 0.2 s     71 ->  67 MB       25 MB
+#   S2c           0.9 -> 0.5 s     84 ->  77 MB        -
+RUN JVM="-XX:+UseSerialGC -XX:TieredStopAtLevel=1" AOT=/opt/aot \
+    && KOTLIN="--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Dkotlin.home=/opt/kotlinc -cp /opt/kotlinc/lib/kotlin-compiler.jar org.jetbrains.kotlin.cli.jvm.K2JVMCompiler" \
+    # the training runs, with the options of the start scripts below
+    && mkdir $AOT /tmp/train && cd /tmp/train \
+    && printf 'fun main() { println((0..9).map { it * it }.joinToString(" ")) }\n' > main.kt \
+    && printf 'public class Main { public static void main(String[] a) { System.out.println("hi"); } }\n' > Main.java \
+    && printf 'object HelloWorld { def main(a: Array[String]): Unit = println((0 to 9).map(i => i * i).mkString(" ")) }\n' > HelloWorld.scala \
+    && printf '(println (clojure.string/join " " (map inc (range 10))))\n' > main.clj \
+    && java -Xmx256M -Xms32M $JVM -XX:AOTCacheOutput=$AOT/kotlinc.aot $KOTLIN main.kt -include-runtime -d main.jar \
+    && JAVA_OPTS="-Xmx256M -Xms32M $JVM -XX:AOTCacheOutput=$AOT/scalac.aot" /usr/bin/scalac HelloWorld.scala \
+    && /usr/bin/javac -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 -J-XX:AOTCacheOutput=$AOT/javac.aot Main.java \
+    && clojure -J-XX:AOTCacheOutput=$AOT/clojure.aot -M main.clj \
+    && cd / && rm -rf /tmp/train \
+    && ls -l $AOT/kotlinc.aot $AOT/scalac.aot $AOT/javac.aot $AOT/clojure.aot \
+    # the start scripts
     && rm /usr/local/bin/kotlinc \
-    && printf '#!/bin/sh\nexport JAVA_OPTS="${JAVA_OPTS:--Xmx256M -Xms32M %s}"\nexec /opt/kotlinc/bin/kotlinc "$@"\n' "$JVM" > /usr/local/bin/kotlinc \
-    && printf '#!/bin/sh\nexport JAVA_OPTS="${JAVA_OPTS:--Xmx256M -Xms32M %s}"\nexec /usr/bin/scalac "$@"\n' "$JVM" > /usr/local/bin/scalac \
-    && printf '#!/bin/sh\nexec /usr/bin/javac -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 "$@"\n' > /usr/local/bin/javac \
-    && chmod +x /usr/local/bin/kotlinc /usr/local/bin/scalac /usr/local/bin/javac
+    && printf '#!/bin/sh\nexec java ${JAVA_OPTS:--Xmx256M -Xms32M %s -XX:AOTCache=%s/kotlinc.aot -Xlog:aot=off} %s "$@"\n' "$JVM" $AOT "$KOTLIN" > /usr/local/bin/kotlinc \
+    && printf '#!/bin/sh\nexport JAVA_OPTS="${JAVA_OPTS:--Xmx256M -Xms32M %s -XX:AOTCache=%s/scalac.aot -Xlog:aot=off}"\nexec /usr/bin/scalac "$@"\n' "$JVM" $AOT > /usr/local/bin/scalac \
+    && printf '#!/bin/sh\nexec /usr/bin/javac -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 -J-XX:AOTCache=%s/javac.aot -J-Xlog:aot=off "$@"\n' $AOT > /usr/local/bin/javac \
+    && printf '#!/bin/sh\nexec java %s --enable-native-access=ALL-UNNAMED -jar /usr/local/bin/S2c.jar "$@"\n' "$JVM" > /usr/local/bin/S2c \
+    # clojure: only where it starts the program, not where it computes the class path
+    && sed -i 's|-XX:-OmitStackTraceInFastThrow $JAVA_OPTS|-XX:-OmitStackTraceInFastThrow -XX:AOTCache=/opt/aot/clojure.aot -Xlog:aot=off $JAVA_OPTS|' /usr/local/bin/clojure \
+    && test "$(grep -c 'AOTCache=/opt/aot/clojure.aot' /usr/local/bin/clojure)" = 2 \
+    && chmod +x /usr/local/bin/kotlinc /usr/local/bin/scalac /usr/local/bin/javac /usr/local/bin/S2c
+
+# g++ spends most of a small compile on reading <iostream>. A precompiled header next
+# to it is used when `#include <iostream>` is the first include of the file and the
+# command has no options that change the language (-std=, -O2, -g, -pthread; -Wall is
+# fine), like `g++ main.cpp -o a.out` of @LIA.cpp: 0.14 -> 0.08 s of CPU time and
+# 79 -> 64 MB. In every other case g++ ignores it and reads the header. 27 MB.
+RUN g++ -x c++-header /usr/include/c++/$(g++ -dumpversion)/iostream -o /usr/include/c++/$(g++ -dumpversion)/iostream.gch
 
 # Go keeps its build cache in $HOME, which is empty after every start of the server. The
 # first build then compiles the standard library: 3.1 s and 313 MB instead of 0.1 s and
