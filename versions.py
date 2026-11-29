@@ -70,7 +70,7 @@ LANGUAGES = {
     "selectscript": ("SelectScript", "true"),  # S2c has no version option, it starts a REPL
     "sml": ("Standard ML of New Jersey", "dpkg-query -W -f='${Version}' smlnj"),
     "smalltalk": ("GNU Smalltalk", "gst --version"),
-    "solidity": ("Solidity (solcjs)", "solcjs --version"),
+    "solidity": ("Solidity (solc)", "solc --version | tail -n 1"),
     "tcl": ("Tcl", "echo 'puts [info patchlevel]' | tclsh"),
     "v": ("V", "v version"),
     "vala": ("Vala", "valac --version"),

@@ -171,23 +171,36 @@ hello("selectscript", [["main.s2", 'print("selectscript ok");']], "none", "S2c -
 c, o, _ = case([["main.kt", 'fun main() { println(missing) }']], "kotlinc main.kt -include-runtime -d main.jar", "java -jar main.jar")
 check("kotlin error stops the run", not c["ok"] and "unresolved reference" in c["message"], c)
 
-# Nim keeps its cache by the name of the source file, which is main.nim for everybody.
-# Users who compile at the same moment have to get their own program all the same.
-programs = {}
+# Solidity: Foundry runs the contract Main. Older copies of the template only compile with solcjs.
+SOL = 'pragma solidity ^0.8.0;\nimport "forge-std/console.sol";\ncontract Main {\n    function run() public {\n        %s\n    }\n}'
+hello("solidity, older template", [["Hello.sol", "pragma solidity ^0.8.0;\ncontract Hello { string public message; }"]],
+      "solcjs --abi Hello.sol", "python3 -mjson.tool Hello_sol_Hello.abi", '"message"')
+hello("solidity", [["main.sol", SOL % 'console.log("forge", uint256(6) * 7);']],
+      "forge build main.sol", "forge script main.sol --tc Main", "forge 42", forbid="Compiling")  # no spinner
+hello("solidity: a failed require ends the run with its reason", [["main.sol", SOL % 'require(block.number > 5, "too early");']],
+      "forge build main.sol", "forge script main.sol --tc Main", "too early")
+c, o, _ = case([["main.sol", SOL % "strin x;"]], "forge build main.sol", "forge script main.sol --tc Main")
+check("solidity error stops the run and is annotated", not c["ok"] and c["problems"] and c["problems"][0][0]["row"] == 4, c)
 
+# Nim keeps its cache by the name of the source file, which is main.nim for everybody,
+# forge a cache of signatures in $HOME. Users who compile at the same moment have to get
+# their own program all the same.
+for name, file, source, compile_cmd, exec_cmd in (
+        ("nim", "main.nim", 'proc who(): string = "program of user %d"\necho who()', "nim c main.nim", "./main"),
+        ("forge", "main.sol", SOL % 'console.log("program of user %d");', "forge build main.sol", "forge script main.sol --tc Main")):
+    programs = {}
 
-def nim(user):
-    programs[user] = case([["main.nim", 'proc who(): string = "program of user %d"\necho who()' % user]], "nim c main.nim", "./main")
+    def user_run(user):
+        programs[user] = case([[file, source % user]], compile_cmd, exec_cmd)
 
-
-threads = [threading.Thread(target=nim, args=(user,)) for user in range(8)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
-check("nim: users at the same moment get their own program",
-      all(user in programs and programs[user][0]["ok"] and "program of user %d" % user in programs[user][1] for user in range(8)),
-      [[c["ok"], o[-60:]] for c, o, _ in programs.values()])
+    threads = [threading.Thread(target=user_run, args=(user,)) for user in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    check(name + ": users at the same moment get their own program",
+          all(user in programs and programs[user][0]["ok"] and "program of user %d" % user in programs[user][1] for user in range(8)),
+          [[c["ok"], o[-60:]] for c, o, _ in programs.values()])
 hello("apl", [["main.apl", "⎕←+/⍳10\n"]], "none", "dyalog -script main.apl", "55")
 hello("python opencv (contrib)", [["main.py", "import cv2\nprint('cv2', hasattr(cv2, 'xfeatures2d'))"]],
       "none", "python3 main.py", "cv2 True")

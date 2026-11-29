@@ -335,6 +335,34 @@ RUN mkdir -p /opt/gleam-template/src && cd /opt/gleam-template \
     && rm -rf src build/dev/javascript/main \
     && chmod -R a+rX /opt/gleam-template
 
+# Solidity with Foundry: `forge script` runs contracts in a local EVM. solcjs above, which
+# older copies of the template use, only compiles them (in 1.1 s, `forge build` in 0.1 s).
+# - forge downloads its compiler into $HOME on the first build: it gets a solc here and
+#   stays offline.
+# - forge-std (`import "forge-std/console.sol"`) has to be inside of the project. With a
+#   path outside of it (a remapping to /opt) forge warns on every run about absolute
+#   paths in the metadata. The start script links it into the folder of the run.
+# - forge shows a spinner ("[.] Compiling...") when stderr is a terminal, which a running
+#   program has. The start script then passes the output through a pipe.
+# - One thread: with a worker per CPU forge needs 164 instead of 106 MB for the example
+#   of the README and is not faster.
+# - No linter in `forge build`: its hints have another format than those of the compiler.
+#   No check for `address(this)` in scripts: it is meant for scripts that deploy.
+ARG FOUNDRY_VERSION=1.10.1
+ARG FORGE_STD_VERSION=1.17.0
+ARG SOLC_VERSION=0.8.39+commit.ce47f2c8
+ENV FOUNDRY_OFFLINE=true FOUNDRY_SOLC=/usr/local/bin/solc \
+    FOUNDRY_LINT_LINT_ON_BUILD=false FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false
+RUN mkdir /opt/foundry /opt/forge-std \
+    && curl -fsSL "https://github.com/foundry-rs/foundry/releases/download/v${FOUNDRY_VERSION}/foundry_v${FOUNDRY_VERSION}_linux_amd64.tar.gz" \
+        | tar -xz -C /opt/foundry forge \
+    && curl -fsSL "https://github.com/foundry-rs/forge-std/archive/refs/tags/v${FORGE_STD_VERSION}.tar.gz" \
+        | tar -xz -C /opt/forge-std --strip-components=1 \
+    && curl -fsSL -o /usr/local/bin/solc "https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v${SOLC_VERSION}" \
+    && printf '#!/bin/bash\ncase "$1" in build|script|test) [ -e lib/forge-std ] || { mkdir -p lib && ln -s /opt/forge-std lib/forge-std; } 2>/dev/null;; esac\nexport RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1\n[ -t 2 ] || exec /opt/foundry/forge "$@"\nset -o pipefail\n/opt/foundry/forge "$@" 2>&1 | cat\n' > /usr/local/bin/forge \
+    && chmod +x /usr/local/bin/solc /usr/local/bin/forge \
+    && chmod -R a+rX /opt/foundry /opt/forge-std
+
 ### Less CPU and memory for the same work, each setting is measured
 # (512 MB, 8 CPUs; see "Tuning" in CLAUDE.md)
 

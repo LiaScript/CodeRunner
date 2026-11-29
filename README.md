@@ -173,6 +173,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.cobol:             @LIA.eval(`["main.cob"]`, `cobc -x --free main.cob`, `./main`)
 @LIA.coq:               @LIA.eval(`["file.v"]`, `coqc file.v`, `coqtop -lv file.v`)
 @LIA.d:                 @LIA.eval(`["main.d"]`, `gdc main.d`, `./a.out`)
+@LIA.delphi:            @LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
 @LIA.elixir:            @LIA.eval(`["main.exs"]`, `none`, `elixir main.exs`)
 @LIA.elixir_withShell:  @LIA.eval(`["main.exs"]`, `none`, `iex main.exs`)
 @LIA.erlang:            @LIA.eval(`["hello.erl"]`, `erlc hello.erl`, `erl -noshell -s hello hello -s erlang halt`)
@@ -194,11 +195,15 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.julia_withShell:   @LIA.eval(`["main.jl"]`, `none`, `julia -i main.jl`)
 @LIA.kotlin:            @LIA.eval(`["main.kt"]`, `kotlinc main.kt -include-runtime -d main.jar`, `java -jar main.jar`)
 @LIA.lua:               @LIA.eval(`["main.lua"]`, `none`, `lua main.lua`)
+@LIA.modula2:           @LIA.eval(`["main.mod"]`, `gm2 main.mod`, `./a.out`)
 @LIA.mono:              @LIA.eval(`["main.cs"]`, `mcs main.cs`, `mono main.exe`)
 @LIA.nasm:              @LIA.eval(`["main.asm"]`, `nasm -felf64 main.asm && ld main.o`, `./a.out`)
 @LIA.nim:               @LIA.eval(`["main.nim"]`, `nim c main.nim`, `./main`)
 @LIA.nodejs:            @LIA.eval(`["main.js"]`, `none`, `node main.js`)
+@LIA.objectivec:        @LIA.eval(`["main.m"]`, `gobjc main.m`, `./main`)
 @LIA.ocaml:             @LIA.eval(`["main.ml"]`, `none`, `ocaml main.ml`)
+@LIA.octave:            @LIA.eval(`["main.m"]`, `none`, `octave --no-window-system main.m`)
+@LIA.pascal:            @LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
 @LIA.perl:              @LIA.eval(`["main.pl"]`, `perl -c main.pl`, `perl main.pl`)
 @LIA.perl_withShell:    @LIA.eval(`["main.pl"]`, `perl -c main.pl`, `perl -d main.pl`)
 @LIA.php:               @LIA.eval(`["main.php"]`, `none`, `php main.php`)
@@ -222,10 +227,12 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.scheme:            @LIA.eval(`["main.scm"]`, `none`, `guile --no-auto-compile main.scm`)
 @LIA.selectscript:      @LIA.eval(`["main.s2"]`, `none`, `S2c -x main.s2`)
 @LIA.smalltalk:         @LIA.eval(`["main.st"]`, `none`, `gst main.st`)
-@LIA.solidity:          @LIA.eval(`["@0.sol"]`, `solcjs --abi @0.sol`, `python3 -mjson.tool @0_sol_@0.abi`)
+@LIA.sml:               @LIA.eval(`["main.sml"]`, `none`, `sml main.sml`)
+@LIA.solidity:          @LIA.eval(`["main.sol"]`, `forge build main.sol`, `forge script main.sol --tc Main`)
 @LIA.tcl:               @LIA.eval(`["main.tcl"]`, `none`, `tclsh main.tcl`)
 @LIA.v:                 @LIA.eval(`["main.v"]`, `v main.v`, `./main`)
 @LIA.v_withShell:       @LIA.eval(`["main.v"]`, `none`, `sh -c "cat main.v - | v repl"`)
+@LIA.vala:              @LIA.eval(`["main.vala"]`, `valac main.vala -o main`, `./main`)
 @LIA.verilog:           @LIA.eval(`["main.v"]`, `iverilog -o main.vvp main.v`, `vvp main.vvp`)
 @LIA.vhdl:              @LIA.eval(`["@0.vhdl"]`, `ghdl -a @0.vhdl && ghdl -e @0`, `ghdl -r @0`)
 @LIA.zig:               @LIA.eval(`["main.zig"]`, `zig build-exe ./main.zig -O ReleaseSmall`, `./main`)
@@ -918,7 +925,7 @@ begin
   until UpCase(Antwort) = 'N'
 end.
 ```  
-@LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
+@LIA.delphi
 
 ### Elixir : `@LIA.elixir`
 
@@ -1429,7 +1436,7 @@ BEGIN
    WriteString ('hello world') ; WriteLn
 END hello.
 ```
-@LIA.eval(`["hello.mod"]`, `gm2 hello.mod`, `./a.out`)
+@LIA.modula2
 
 ### Nim : `@LIA.nim`
 
@@ -1478,7 +1485,7 @@ int main (int argc, const char * argv[])
     return 0;
 }
 ```
-@LIA.eval(`["main.m"]`, `gobjc main.m`, `./main`)
+@LIA.objectivec
 
 ### OCaml : `@LIA.ocaml`
 
@@ -1504,7 +1511,7 @@ For more information, you can visit the [Octave programming language Wikipedia p
 ```octave
 disp("Hello, world!")
 ```
-@LIA.eval(`["main.m"]`, `none`, `octave --no-window-system main.m`)
+@LIA.octave
 
 ### Pascal : `@LIA.pascal`
 
@@ -1520,7 +1527,7 @@ begin
   writeln('Hello, world!');
 end.
 ```
-@LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
+@LIA.pascal
 
 ### Perl : `@LIA.perl`
 
@@ -1964,7 +1971,7 @@ True;
 
 ### Solidity : `@LIA.solidity`
 
-Solidity is a high-level, statically typed programming language designed for writing smart contracts on the Ethereum blockchain. It was developed by Gavin Wood, Christian Reitwiessner, and others in 2014 as part of the Ethereum project. Solidity is known for its simplicity, security, and efficiency, making it ideal for creating decentralized applications (dApps) and automated contracts that run on the Ethereum Virtual Machine (EVM). Solidity supports object-oriented programming features, including inheritance, interfaces, and libraries, allowing developers to build complex smart contracts with reusable components. The backend here uses the Solidity compiler to compile Solidity code, ensuring compatibility with the Ethereum blockchain and efficient execution.
+Solidity is a high-level, statically typed programming language designed for writing smart contracts on the Ethereum blockchain. It was developed by Gavin Wood, Christian Reitwiessner, and others in 2014 as part of the Ethereum project. Solidity is known for its simplicity, security, and efficiency, making it ideal for creating decentralized applications (dApps) and automated contracts that run on the Ethereum Virtual Machine (EVM). Solidity supports object-oriented programming features, including inheritance, interfaces, and libraries, allowing developers to build complex smart contracts with reusable components. The backend here uses [Foundry](https://getfoundry.sh): it deploys the contracts to a local Ethereum Virtual Machine and calls the function `run()` of the contract `Main`. Output is written with `console.log`. A failed `require` ends the run and shows the calls that led to it. Errors and warnings of the compiler are marked in the editor.
 
 For more information, you can visit the [Solidity programming language Wikipedia page](https://en.wikipedia.org/wiki/Solidity).
 
@@ -1973,6 +1980,8 @@ For more information, you can visit the [Solidity programming language Wikipedia
 ```solidity
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
+
+import "forge-std/console.sol";
 
 contract HelloWorld {
     string public message;
@@ -1985,8 +1994,18 @@ contract HelloWorld {
         message = newMessage;
     }
 }
+
+contract Main {
+    function run() public {
+        HelloWorld hello = new HelloWorld();
+        console.log(hello.message());
+
+        hello.setMessage("Hello, LiaScript!");
+        console.log(hello.message());
+    }
+}
 ```
-@LIA.solidity(HelloWorld)
+@LIA.solidity
 
 ### Scala : `@LIA.scala`
 
@@ -2043,7 +2062,7 @@ For more information, you can visit the [Standard ML programming language Wikipe
 ``` sml
 print "Hello, world!\n";
 ```
-@LIA.eval(`["main.sml"]`, `none`, `sml main.sml`)
+@LIA.sml
 
 ### TCL : `@LIA.tcl`
 
@@ -2072,7 +2091,7 @@ void main () {
     print ("Hello, world!\n");
 }
 ```
-@LIA.eval(`["main.vala"]`, `valac main.vala -o main`, `./main`)
+@LIA.vala
 
 ### V : `@LIA.v`
 
@@ -2251,6 +2270,7 @@ window.CodeRunner = {
     error: "",
     url: "",
     firstConnection: true,
+    pingTimer: null,
 
     init(url, step = 0) {
         this.url = url
@@ -2273,11 +2293,10 @@ window.CodeRunner = {
         this.ws.onopen = function () {
             clearTimeout(connectionTimeout);
             self.log("connections established");
-
             self.connected = true
-            
-            setInterval(function() {
-                self.ws.send("ping")
+            if (self.pingTimer) clearInterval(self.pingTimer)
+            self.pingTimer = setInterval(function() {
+              try { self.ws.send("ping") } catch (_) {}
             }, 15000);
         }
         this.ws.onmessage = function (e) {
@@ -2295,9 +2314,9 @@ window.CodeRunner = {
         }
         this.ws.onclose = function () {
             clearTimeout(connectionTimeout);
+            if (self.pingTimer) { clearInterval(self.pingTimer); self.pingTimer = null }
             self.connected = false
             self.warn("connection closed ... reconnecting")
-
             setTimeout(function(){
                 console.warn("....", step+1)
                 self.init(url, step+1)
@@ -2305,6 +2324,7 @@ window.CodeRunner = {
         }
         this.ws.onerror = function (e) {
             clearTimeout(connectionTimeout);
+            if (self.pingTimer) { clearInterval(self.pingTimer); self.pingTimer = null }
             self.warn("an error has occurred")
         }
     },
@@ -2406,6 +2426,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.cobol:             @LIA.eval(`["main.cob"]`, `cobc -x --free main.cob`, `./main`)
 @LIA.coq:               @LIA.eval(`["file.v"]`, `coqc file.v`, `coqtop -lv file.v`)
 @LIA.d:                 @LIA.eval(`["main.d"]`, `gdc main.d`, `./a.out`)
+@LIA.delphi:            @LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
 @LIA.elixir:            @LIA.eval(`["main.exs"]`, `none`, `elixir main.exs`)
 @LIA.elixir_withShell:  @LIA.eval(`["main.exs"]`, `none`, `iex main.exs`)
 @LIA.erlang:            @LIA.eval(`["hello.erl"]`, `erlc hello.erl`, `erl -noshell -s hello hello -s erlang halt`)
@@ -2427,11 +2448,15 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.julia_withShell:   @LIA.eval(`["main.jl"]`, `none`, `julia -i main.jl`)
 @LIA.kotlin:            @LIA.eval(`["main.kt"]`, `kotlinc main.kt -include-runtime -d main.jar`, `java -jar main.jar`)
 @LIA.lua:               @LIA.eval(`["main.lua"]`, `none`, `lua main.lua`)
+@LIA.modula2:           @LIA.eval(`["main.mod"]`, `gm2 main.mod`, `./a.out`)
 @LIA.mono:              @LIA.eval(`["main.cs"]`, `mcs main.cs`, `mono main.exe`)
 @LIA.nasm:              @LIA.eval(`["main.asm"]`, `nasm -felf64 main.asm && ld main.o`, `./a.out`)
 @LIA.nim:               @LIA.eval(`["main.nim"]`, `nim c main.nim`, `./main`)
 @LIA.nodejs:            @LIA.eval(`["main.js"]`, `none`, `node main.js`)
+@LIA.objectivec:        @LIA.eval(`["main.m"]`, `gobjc main.m`, `./main`)
 @LIA.ocaml:             @LIA.eval(`["main.ml"]`, `none`, `ocaml main.ml`)
+@LIA.octave:            @LIA.eval(`["main.m"]`, `none`, `octave --no-window-system main.m`)
+@LIA.pascal:            @LIA.eval(`["main.pas"]`, `fpc main.pas`, `./main`)
 @LIA.perl:              @LIA.eval(`["main.pl"]`, `perl -c main.pl`, `perl main.pl`)
 @LIA.perl_withShell:    @LIA.eval(`["main.pl"]`, `perl -c main.pl`, `perl -d main.pl`)
 @LIA.php:               @LIA.eval(`["main.php"]`, `none`, `php main.php`)
@@ -2447,6 +2472,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.r:                 @LIA.eval(`["main.R"]`, `none`, `Rscript main.R`)
 @LIA.r_withShell:       @LIA.eval(`["main.R"]`, `none`, `sh -c "cat main.R - | R --interactive"`)
 @LIA.racket:            @LIA.eval(`["main.rkt"]`, `none`, `racket main.rkt`)
+@LIA.rexx:              @LIA.eval(`["main.rexx"]`, `none`, `rexx ./main.rexx`)
 @LIA.ruby:              @LIA.eval(`["main.rb"]`, `none`, `ruby main.rb`)
 @LIA.ruby_withShell:    @LIA.eval(`["main.rb"]`, `none`, `irb --nomultiline -r ./main.rb`)
 @LIA.rust:              @LIA.eval(`["main.rs"]`, `rustc main.rs`, `./main`)
@@ -2454,9 +2480,12 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.scheme:            @LIA.eval(`["main.scm"]`, `none`, `guile --no-auto-compile main.scm`)
 @LIA.selectscript:      @LIA.eval(`["main.s2"]`, `none`, `S2c -x main.s2`)
 @LIA.smalltalk:         @LIA.eval(`["main.st"]`, `none`, `gst main.st`)
+@LIA.sml:               @LIA.eval(`["main.sml"]`, `none`, `sml main.sml`)
+@LIA.solidity:          @LIA.eval(`["main.sol"]`, `forge build main.sol`, `forge script main.sol --tc Main`)
 @LIA.tcl:               @LIA.eval(`["main.tcl"]`, `none`, `tclsh main.tcl`)
 @LIA.v:                 @LIA.eval(`["main.v"]`, `v main.v`, `./main`)
 @LIA.v_withShell:       @LIA.eval(`["main.v"]`, `none`, `sh -c "cat main.v - | v repl"`)
+@LIA.vala:              @LIA.eval(`["main.vala"]`, `valac main.vala -o main`, `./main`)
 @LIA.verilog:           @LIA.eval(`["main.v"]`, `iverilog -o main.vvp main.v`, `vvp main.vvp`)
 @LIA.vhdl:              @LIA.eval(`["@0.vhdl"]`, `ghdl -a @0.vhdl && ghdl -e @0`, `ghdl -r @0`)
 @LIA.zig:               @LIA.eval(`["main.zig"]`, `zig build-exe ./main.zig -O ReleaseSmall`, `./main`)

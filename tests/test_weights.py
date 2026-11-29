@@ -1,9 +1,10 @@
 '''
-Unit tests of the weights, without a server:
+Unit tests of the weights and of the two copies of the template in README.md, without a server:
 
     python3 -m unittest tests.test_weights
 '''
 
+import difflib
 import os
 import re
 import unittest
@@ -56,6 +57,17 @@ class WeightsTest(unittest.TestCase):
                     missing |= {name for name in programs(re.sub(r"@\d", "x", command)) if name != "./" and name not in WEIGHTS}
 
         self.assertEqual(missing, set())
+
+
+class ReadmeTest(unittest.TestCase):
+    def test_the_implementation_section_repeats_the_header(self):
+        # courses copy the code from that section, so it has to be the code that runs
+        header, body = open(README, encoding="utf8").read().split("-->", 1)
+        copy = re.search(r"^## Implementation\n.*?^(`{3,})[^\n]*\n(.*?)^\1$", body, re.M | re.S).group(2)
+        diff = list(difflib.unified_diff(header[header.index("@onload"):].strip().split("\n"),
+                                         copy.strip().split("\n"), "header", "Implementation", lineterm="", n=1))
+        if diff:
+            self.fail("\n" + "\n".join(diff))
 
 
 if __name__ == "__main__":

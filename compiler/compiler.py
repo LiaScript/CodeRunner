@@ -1,5 +1,5 @@
 from typing import List
-from compiler import ada, c, cobol, dotnet, elixir, ghc, gleam, go, java, mono, python, perl, rust, nasm, nim
+from compiler import ada, c, cobol, dotnet, elixir, ghc, gleam, go, java, mono, python, perl, rust, nasm, nim, solidity
 from compiler.helper import Response2, Problem2, run_command, sandboxed
 
 
@@ -66,6 +66,9 @@ def run(cmd: str, working_directory: str, files: List[str]) -> Response2:
 
     elif cmd.startswith("cobc "):
         rslt = cobol.run(sandbox_cmd, working_directory)
+
+    elif cmd.startswith("forge ") or cmd.startswith("solc ") or cmd.startswith("solcjs "):
+        rslt = solidity.run(sandbox_cmd, working_directory)
 
     elif cmd.startswith("none"):
         rslt = {"ok": True, "message": "", "problems": []}

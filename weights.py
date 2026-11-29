@@ -42,6 +42,7 @@ WEIGHTS = {
     "coqc": 184,
     "coqtop": 184,
     "dfrotz": 4,
+    "forge": 212,
     "dotnet": 336,
     "dotnet *.dll": 36,
     "dyalog": 16,
