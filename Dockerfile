@@ -335,6 +335,36 @@ RUN mkdir -p /opt/gleam-template/src && cd /opt/gleam-template \
     && rm -rf src build/dev/javascript/main \
     && chmod -R a+rX /opt/gleam-template
 
+### Less CPU and memory for the same work, each setting is measured
+# (512 MB, 8 CPUs; see "Tuning" in CLAUDE.md)
+
+# numpy starts one BLAS thread per CPU, and they spin while they wait: a plot with
+# matplotlib took 1.7 s of CPU time for 0.3 s of work. One thread: 0.3 s.
+# The Erlang VM (Erlang, Elixir) lets its schedulers spin as well: 0.5 s -> 0.2 s.
+ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+    ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none"
+
+# The compilers on the JVM are short runs: the serial GC and only the fast JIT (C1) halve
+# their CPU time, and kotlinc gets a heap of 256 MB instead of 512 MB. These are wrappers
+# for the compilers only, programs of the users keep the defaults of the JVM.
+RUN JVM="-XX:+UseSerialGC -XX:TieredStopAtLevel=1" \
+    && rm /usr/local/bin/kotlinc \
+    && printf '#!/bin/sh\nexport JAVA_OPTS="${JAVA_OPTS:--Xmx256M -Xms32M %s}"\nexec /opt/kotlinc/bin/kotlinc "$@"\n' "$JVM" > /usr/local/bin/kotlinc \
+    && printf '#!/bin/sh\nexport JAVA_OPTS="${JAVA_OPTS:--Xmx256M -Xms32M %s}"\nexec /usr/bin/scalac "$@"\n' "$JVM" > /usr/local/bin/scalac \
+    && printf '#!/bin/sh\nexec /usr/bin/javac -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 "$@"\n' > /usr/local/bin/javac \
+    && chmod +x /usr/local/bin/kotlinc /usr/local/bin/scalac /usr/local/bin/javac
+
+# Go keeps its build cache in $HOME, which is empty after every start of the server. The
+# first build then compiles the standard library: 3.1 s and 313 MB instead of 0.1 s and
+# 93 MB. The cache is filled here and stays writable for the user of the server.
+# (The same for Zig does not pay off: a cache filled here is only hit in part.)
+ENV GOCACHE=/opt/go-cache
+RUN mkdir /tmp/warm && cd /tmp/warm \
+    && printf 'package main\n\nimport (\n\t"bufio"\n\t"errors"\n\t"fmt"\n\t"math"\n\t"math/rand"\n\t"os"\n\t"sort"\n\t"strconv"\n\t"strings"\n\t"sync"\n\t"time"\n)\n\nfunc main() {\n\tvar wg sync.WaitGroup\n\twg.Wait()\n\tr := bufio.NewReader(os.Stdin)\n\t_ = r\n\tfmt.Println(math.Sqrt(2), rand.Intn(2), strconv.Itoa(1), strings.ToUpper("x"), time.Now(), errors.New("x"))\n\tsort.Ints([]int{2, 1})\n}\n' > main.go \
+    && go build main.go \
+    && cd / && rm -rf /tmp/warm \
+    && chmod -R a+rwX /opt/go-cache
+
 #############################################################################################
 COPY . /coderunner
 WORKDIR "/coderunner"

@@ -96,6 +96,18 @@ The image is based on Ubuntu 26.04 (GCC 15, Python 3.14, OpenJDK 25, .NET 10):
 - Q# runs through `tools/qsharp` (Python package `qdk`); the dotnet based Q# SDK is discontinued.
 - A running program's terminal answers no queries. `PYTHON_BASIC_REPL` and `IRBRC` keep `python3 -i` and `irb` usable; test new REPLs with `shell(...)` in `tests/e2e.py`.
 
+## Tuning
+
+Settings that reduce CPU time and memory, all in the `Dockerfile` unless noted. Each one was measured in the image with 512 MB and 8 CPUs; measure again before adding one, many plausible settings do nothing.
+
+- `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`: numpy otherwise starts one spinning BLAS thread per CPU (a matplotlib plot: 1.7 s of CPU time, now 0.3 s; the run time stays the same).
+- `ERL_AFLAGS="+sbwt none …"`: no busy waiting of the Erlang schedulers (Erlang, Elixir: 0.5 s -> 0.2 s of CPU time).
+- Wrappers in `/usr/local/bin` for `kotlinc`, `scalac` and `javac`: serial GC and only the C1 JIT, for kotlinc also a heap of 256 MB instead of 512 MB (CPU time: kotlinc 4.5 -> 2.7 s, scalac 3.2 -> 1.4 s, javac 0.6 -> 0.3 s). Only the compilers: C1 alone slows programs that compute a lot, so programs of users keep the JVM defaults. `JAVA_TOOL_OPTIONS` is no alternative, the JVM prints a note for it into the output.
+- `GOCACHE` in `/opt`, filled at build time: with the cache in `$HOME` the first build after every start of the server compiled the standard library (3.1 s and 313 MB instead of 0.1 s and 93 MB). The same for Zig (`ZIG_GLOBAL_CACHE_DIR`) does not pay off: a cache filled at build time is only hit in part (149 MB per build instead of 95 MB with the cache that fills itself in `$HOME`).
+- README: `@LIA.haskell` links dynamically (`ghc -dynamic`: 270 -> 189 MB while compiling).
+- dotnet: see "Toolchains and Heroku".
+- Without effect: Julia (`--startup-file=no`, `-O0`, `--gcthreads=1`; `--compile=min` makes a loop 300 times slower), GHC RTS options, `rustc -C codegen-units=1`, `GOFLAGS=-p=1`, `NODE_OPTIONS=--max-old-space-size` for solcjs, `Rscript --vanilla`, a matplotlib font cache.
+
 ## Deployment
 
 Pushing to the `heroku` branch triggers `.github/workflows/heroku-deploy.yaml`: it builds the image (with the GitHub Actions build cache), runs `tests/run.sh` against it, then pushes and releases it to Heroku. Heroku's registry rejects OCI indexes and attestations, so the build uses `--provenance=false --sbom=false` and `oci-mediatypes=false`; a plain `docker build && docker push` fails with `error from registry: unsupported`. Work happens on `master`, which is merged into `heroku` to deploy. The production URL used by the template is hardcoded in the README header (`window.CodeRunner.init("wss://…herokuapp.com/")`).

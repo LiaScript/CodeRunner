@@ -89,7 +89,10 @@ hello("v", [["main.v", "import math\nfn main() {\n  println('v ${math.sqrt(16)}'
 hello("rust", [["main.rs", 'fn main() { println!("rust ok"); }']], "rustc main.rs", "./main", "rust ok")
 hello("go", [["main.go", 'package main\nimport "fmt"\nfunc main() { fmt.Println("go ok") }']],
       "go build main.go", "./main", "go ok")
-hello("haskell", [["main.hs", 'main = putStrLn "haskell ok"']], "ghc main.hs -o main", "./main", "haskell ok")
+hello("haskell", [["main.hs", 'main = putStrLn "haskell ok"']], "ghc -dynamic main.hs -o main", "./main", "haskell ok")
+hello("haskell, older template", [["main.hs", 'main = putStrLn "haskell ok"']], "ghc main.hs -o main", "./main", "haskell ok")
+hello("scala", [["HelloWorld.scala", 'object HelloWorld { def main(a: Array[String]): Unit = println("scala ok") }']],
+      "scalac HelloWorld.scala", "scala HelloWorld", "scala ok")
 hello("java", [["Main.java", 'public class Main { public static void main(String[] a) { System.out.println("java ok"); } }']],
       "javac Main.java", "java Main", "java ok")
 hello("cobol", [["main.cob", 'IDENTIFICATION DIVISION.\nPROGRAM-ID. MAIN.\nPROCEDURE DIVISION.\n    DISPLAY "cobol ok".\n    STOP RUN.']],
