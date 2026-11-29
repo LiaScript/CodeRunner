@@ -26,17 +26,24 @@ IGNORE = {"cat", "cd", "cp", "echo", "exit", "grep", "head", "mv", "rm", "sort",
 # programs that only start the one after them
 WRAPPERS = {"env", "exec", "nice", "sh", "bash", "timeout"}
 
+# Programs that leave a helper process behind, which stays alive as a cache for the next
+# run: the name of the program and a part of the command line of the helper. The server
+# ends the helper when runs wait for memory and no run of that program is active.
+#  - the compiler server of dotnet stays for 10 minutes and holds about 150 MB
+HELPERS = {"dotnet": "VBCSCompiler"}
+
 # measured on Ubuntu 26.04.1 LTS, 512 MB of memory, 8 CPUs
 WEIGHTS = {
-    "a68g": 36,
+    "a68g": 32,
     "awk": 8,
     "bwbasic": 4,
-    "clojure": 100,
+    "clojure": 108,
     "cobc": 36,
     "coqc": 364,
     "coqtop": 360,
     "dfrotz": 4,
-    "dotnet": 348,
+    "dotnet": 344,
+    "dotnet *.dll": 36,
     "dyalog": 16,
     "elixir": 108,
     "erl": 80,
@@ -47,12 +54,12 @@ WEIGHTS = {
     "gdc": 100,
     "gforth": 8,
     "gfortran": 36,
-    "ghc": 336,
+    "ghc": 340,
     "ghci": 200,
     "ghdl": 12,
     "gleam": 40,
     "gm2": 40,
-    "gnatmake": 56,
+    "gnatmake": 48,
     "go": 124,
     "gobjc": 52,
     "groovy": 92,
@@ -68,11 +75,11 @@ WEIGHTS = {
     "java": 56,
     "javac": 104,
     "julia": 308,
-    "kotlinc": 560,
+    "kotlinc": 580,
     "ld": 8,
     "lua": 4,
     "mcs": 76,
-    "mono": 28,
+    "mono": 32,
     "nasm": 8,
     "nim": 84,
     "node": 72,
@@ -88,10 +95,10 @@ WEIGHTS = {
     "rexx": 4,
     "Rscript": 204,
     "ruby": 24,
-    "rustc": 180,
-    "S2c": 192,
-    "scala": 100,
-    "scalac": 232,
+    "rustc": 188,
+    "S2c": 196,
+    "scala": 96,
+    "scalac": 252,
     "sml": 20,
     "solcjs": 272,
     "swipl": 12,
@@ -157,6 +164,9 @@ def programs(command: str) -> list:
 
             if token.startswith("-") or token.replace(".", "").isdigit():
                 continue  # option or number of a wrapper: timeout -k 5 300 program
+
+            if name == "dotnet" and tokens[i + 1:i + 2] and tokens[i + 1].endswith(".dll"):
+                name = "dotnet *.dll"  # a built program, not the SDK
 
             found.append(name)
             first = False

@@ -3,7 +3,7 @@ author:   André Dietrich
 
 email:    LiaScript@web.de
 
-version:  0.0.7
+version:  0.0.8
 
 language: en
 
@@ -241,7 +241,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
   </PropertyGroup>
 </Project>
 ```
-@LIA.eval(`["Program.cs","project.csproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.cs","project.csproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 @end
 
 @LIA.fsharp
@@ -256,7 +256,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
   </ItemGroup>
 </Project>
 ```
-@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 @end
 
 @LIA.qsharp:            @LIA.eval(`["main.qs"]`, `none`, `qsharp main.qs`)
@@ -783,7 +783,7 @@ Console.WriteLine("Hello, World!");
 
 </Project>
 ```
-@LIA.eval(`["Program.cs", "project.csproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.cs", "project.csproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 
 ---
 
@@ -1012,7 +1012,7 @@ printfn "Hello from F#"
 
 </Project>
 ```
-@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 
 
 ### Forth : `@LIA.forth`
@@ -2472,7 +2472,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
   </PropertyGroup>
 </Project>
 ```
-@LIA.eval(`["Program.cs","project.csproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.cs","project.csproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 @end
 
 @LIA.fsharp
@@ -2487,7 +2487,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
   </ItemGroup>
 </Project>
 ```
-@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet run`)
+@LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet bin/Debug/net10.0/project.dll`)
 @end
 
 @LIA.qsharp:            @LIA.eval(`["main.qs"]`, `none`, `qsharp main.qs`)

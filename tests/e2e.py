@@ -103,14 +103,21 @@ hello("nasm (compile with &&)", [["main.asm", 'global _start\nsection .text\n_st
       "nasm -felf64 main.asm && ld main.o", "./a.out", "nasm ok")
 hello("nim", [["main.nim", 'import strutils\necho "nim ", "x".repeat(3)']], "nim c main.nim", "./main", "nim xxx")
 hello("python2", [["main.py", 'print "python2 ok"']], "python2.7 -m compileall .", "python2.7 main.pyc", "python2 ok")
-# net8.0 is what courses with an older copy of the template still send
-for framework in ("net10.0", "net8.0"):
-    hello("dotnet c# " + framework, [["Program.cs", 'Console.WriteLine("dotnet ok");'],
-                                     ["project.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>' % framework]],
-          "dotnet build -nologo", "dotnet run", "dotnet ok")
-    hello("dotnet f# " + framework, [["Program.fs", 'printfn "fsharp ok"'],
-                                     ["project.fsproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>' % framework]],
-          "dotnet build -nologo", "dotnet run", "fsharp ok")
+# The templates start the built program directly. Courses with an older copy of the
+# template still send net8.0 projects and `dotnet run`.
+CSPROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>'
+FSPROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>'
+
+for framework, start in (("net10.0", "dotnet bin/Debug/net10.0/project.dll"), ("net8.0", "dotnet run")):
+    hello("dotnet c# " + framework, [["Program.cs", 'Console.WriteLine("dotnet ok");'], ["project.csproj", CSPROJ % framework]],
+          "dotnet build -nologo", start, "dotnet ok")
+    hello("dotnet f# " + framework, [["Program.fs", 'printfn "fsharp ok"'], ["project.fsproj", FSPROJ % framework]],
+          "dotnet build -nologo", start, "fsharp ok")
+
+c, o, _ = case([["Program.cs", 'Console.WriteLine("ok");\nint x = "text";'], ["project.csproj", CSPROJ % "net10.0"]],
+               "dotnet build -nologo", "dotnet bin/Debug/net10.0/project.dll")
+check("dotnet error stops the run and is annotated", not c["ok"] and len(c["problems"]) == 2
+      and any(p["type"] == "error" and p["row"] == 1 and "CS0029" in p["text"] for p in c["problems"][0]), c)
 hello("q#", [["main.qs", 'operation Main() : Int {\n    Message("qsharp ok");\n    return 6 * 7;\n}']],
       "none", "qsharp main.qs", "qsharp ok")
 
@@ -357,6 +364,30 @@ if MEMORY_URL:
           errors == {"m1": "", "m2": "", "m3": "", "m4": ""} and time.time() - start < 15
           and any(name == "m4" and "server is busy" in text for name, kind, text in events if kind == "out"),
           [time.time() - start, events])
+
+    # The compiler server of dotnet stays alive after a build and holds about 150 MB.
+    # When runs wait for memory and none of them uses dotnet, the server ends it.
+    def helpers():
+        code = """import glob
+n = 0
+for name in glob.glob('/proc/[0-9]*/cmdline'):
+    try:
+        n += 'VBCSCompiler' in open(name).read()
+    except OSError:
+        pass
+print(n)"""
+        ws = create_connection(MEMORY_URL, timeout=60)
+        out = case([["main.py", code]], "none", "python3 main.py", ws=ws)[1].strip()
+        ws.close()
+        return out
+
+    ws = keep_alive(create_connection(MEMORY_URL, timeout=180))
+    case([["Program.cs", 'Console.WriteLine("ok");'], ["project.csproj", CSPROJ % "net10.0"]],
+         "dotnet build -nologo", "dotnet bin/Debug/net10.0/project.dll", ws=ws)
+    ws.close()
+    before = helpers()
+    together(MEMORY_URL, *[{"h%d" % i: "sleep 2"} for i in range(1, 4)])
+    check("idle compiler server makes room for waiting runs", before == "1" and helpers() == "0", before)
 
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)

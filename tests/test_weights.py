@@ -26,7 +26,9 @@ class WeightsTest(unittest.TestCase):
                 ("/usr/games/dfrotz main.z5", ["dfrotz"]),
                 ("env A=1 B=2 dotnet build -nologo", ["dotnet"]),
                 ("timeout -k 5 300 python3 main.py", ["python3"]),
-                ("python3 main.py 2>&1 | head -3", ["python3"])):
+                ("python3 main.py 2>&1 | head -3", ["python3"]),
+                ("dotnet bin/Debug/net10.0/project.dll", ["dotnet *.dll"]),
+                ("dotnet build -nologo", ["dotnet"])):
             self.assertEqual(programs(command), expected, command)
 
     def test_estimate(self):

@@ -464,6 +464,7 @@ class Project:
         self.estimate: float = weights.DEFAULT
         self.weighed: float = time.time()
         self.weight: float = weights.DEFAULT
+        self.programs: set = set()  # of the current command, see weights.HELPERS
 
         self.process: Process | None = None
         self.thread: Thread | None = None
@@ -717,6 +718,35 @@ def measure_memory() -> None:
     other_memory = (total - sum(used.values())) / 1024
 
 
+def reclaim() -> None:
+    '''
+    Runs wait: end the helper processes that some programs leave behind as a cache
+    (weights.HELPERS), unless a running or waiting run uses that program.
+    '''
+
+    with scheduler.lock:
+        if not scheduler.waiting:
+            return
+
+        active = {name for project in scheduler.running + scheduler.waiting for name in project.programs}
+
+    patterns = [pattern for program, pattern in weights.HELPERS.items() if program not in active]
+
+    for pid in os.listdir("/proc") if patterns else []:
+        if not pid.isdigit():
+            continue
+
+        try:
+            with open("/proc/" + pid + "/cmdline", encoding="utf8") as file:
+                command = file.read()
+
+            if any(pattern in command for pattern in patterns):
+                os.kill(int(pid), signal.SIGKILL)
+                logging.info("ended an idle helper process: %s", command.split("\0")[0])
+        except OSError:
+            pass
+
+
 def report(client, uid, error) -> None:
     '''Send an error back as a `stop`, which the client shows and which ends the run.'''
 
@@ -886,6 +916,7 @@ def message_received(client, _, message) -> None:
                                MEMORY_MB * MEMORY_SHARE * LARGEST_ESTIMATE)
         project.weighed = time.time()
         project.weight = project.estimate
+        project.programs = {name for command in commands for name in weights.programs(command)}
 
         queue = scheduler.queue_length(project)
 
@@ -970,6 +1001,7 @@ if __name__ == "__main__":
             try:
                 measure_memory()
                 scheduler.dispatch()
+                reclaim()
             except Exception as error:
                 logging.warning("tick failed: %s", error)
 
