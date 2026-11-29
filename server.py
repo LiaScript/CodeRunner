@@ -279,7 +279,14 @@ class Process:
         '''
         errors = []
 
-        while self.read_line() or self.is_alive():
+        while True:
+            # First ask whether the program lives, then read. The other way round, output
+            # is lost that a program writes right before it ends, between the two steps.
+            alive = self.is_alive()
+
+            if not self.read_line() and not alive:
+                break
+
             if self.output > MAX_OUTPUT_SIZE:
                 errors.append("Stopped, the program printed more than %d MB." % (MAX_OUTPUT_SIZE // 2**20))
                 break
