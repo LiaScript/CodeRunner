@@ -9,7 +9,10 @@ user with HOME=/coderunner, like Heroku does.
 '''
 
 import json
+import os
 import sys
+import threading
+import time
 import uuid
 
 from websocket import create_connection
@@ -222,6 +225,73 @@ try:
 except Exception:
     refused = True
 check("oversized message is refused", refused and answers(create_connection(URL, timeout=60)), "")
+
+# A client may only have a limited number of runs, running or waiting
+ws = create_connection(URL, timeout=60)
+for i in range(21):
+    ws.send(json.dumps({"uid": "many%d" % i, "data": [["a.sh", "true"]]}))
+replies = [json.loads(ws.recv()) for i in range(21)]
+check("limit of runs per connection", [r["service"] for r in replies] == ["data"] * 20 + ["stop"]
+      and "too many runs" in replies[-1].get("error", ""), replies[-1])
+ws.close()
+
+
+def client(url, runs, events):
+    '''One connection that starts all `runs` ({name: script}) at once and follows them to their end.'''
+    ws = create_connection(url, timeout=60)
+    names = {}
+    for name, script in runs.items():
+        uid = uuid.uuid4().hex
+        names[uid] = name
+        ws.send(json.dumps({"uid": uid, "data": [["a.sh", script]]}))
+    while names:
+        msg = json.loads(ws.recv())
+        name = names.get(msg["uid"])
+        if name is None:
+            events.append((msg["uid"], "unexpected", msg["service"]))  # a run got a second stop
+        elif msg["service"] == "data":
+            ws.send(json.dumps({"uid": msg["uid"], "compile": "none"}))
+        elif msg["service"] == "compile":
+            ws.send(json.dumps({"uid": msg["uid"], "exec": "sh a.sh", "filter": None}))
+        elif msg["service"] == "stdout":
+            events.append((name, "out", msg["data"]))
+        elif msg["service"] == "stop":
+            events.append((name, "stop", msg.get("error", "")))
+            del names[msg["uid"]]
+    ws.close()
+
+
+def together(*clients):
+    '''Run clients ({name: script}) on connections of their own, each 0.5 s after the one before.'''
+    events, threads = [], []
+    for runs in clients:
+        threads.append(threading.Thread(target=client, args=(QUEUE_URL, runs, events)))
+        threads[-1].start()
+        time.sleep(0.5)
+    for thread in threads:
+        thread.join(90)
+    return events
+
+
+# The queue: a server with two slots (tests/run.sh), skipped against any other server
+QUEUE_URL = os.environ.get("QUEUE_URL")
+
+if QUEUE_URL:
+    # six runs of one client must not hold up the single run of a second client
+    events = together({"a%d" % i: "sleep 1\necho done" for i in range(1, 7)}, {"b1": "echo done"})
+    stops = [name for name, kind, _ in events if kind == "stop"]
+    check("queue: all runs finish", sorted(stops) == ["a1", "a2", "a3", "a4", "a5", "a6", "b1"], stops)
+    check("queue: clients take turns", "b1" in stops[:4], stops)
+    check("queue: waiting runs are told", any(kind == "out" and "server is busy" in text for _, kind, text in events),
+          [e for e in events if e[1] == "out"][:3])
+
+    # two idle runs hold both slots: the one that is idle longest makes room after the idle limit
+    events = together({"idle": "cat", "sleeper": "sleep 8"}, {"late": "echo done"})
+    errors = {name: text for name, kind, text in events if kind == "stop"}
+    check("queue: idle run makes room", not any(kind == "unexpected" for _, kind, _ in events)
+          and "without input or output" in errors.get("idle", "")
+          and errors.get("late") == "" and errors.get("sleeper") == ""
+          and any(name == "late" and "done" in text for name, kind, text in events if kind == "out"), events)
 
 print("\nFAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)
