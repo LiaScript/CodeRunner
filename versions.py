@@ -81,6 +81,7 @@ LANGUAGES = {
 
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 NUMBER = re.compile(r"\d+")
+SHELL_ERROR = re.compile(r"^(/bin/)?sh: \d+: ")
 
 
 def probe(name: str, cmd: str) -> dict:
@@ -90,7 +91,15 @@ def probe(name: str, cmd: str) -> dict:
         out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
         raw = (out.stdout + out.stderr).strip()
     except Exception as error:
-        raw = str(error)
+        return {"name": name, "version": None, "raw": str(error)[:200]}
+
+    # 127: the shell did not find the command, i.e. the tool is not installed
+    if out.returncode == 127:
+        return {"name": name, "version": None, "raw": "not installed"}
+
+    # Drop errors of the shell itself ("sh: 1: tool: not found", e.g. in a pipe
+    # whose last command succeeded), their line number would be taken as version.
+    raw = "\n".join(line for line in raw.splitlines() if not SHELL_ERROR.match(line)).strip()
 
     first = raw.splitlines()[0].strip() if raw else ""
     match = VERSION.search(raw) or NUMBER.search(raw)
