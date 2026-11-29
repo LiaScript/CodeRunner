@@ -3,7 +3,7 @@ author:   André Dietrich
 
 email:    LiaScript@web.de
 
-version:  0.0.6
+version:  0.0.7
 
 language: en
 
@@ -235,7 +235,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -249,7 +249,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.fs" />
@@ -259,17 +259,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet run`)
 @end
 
-@LIA.qsharp
-```xml    -project.csproj
-<Project Sdk="Microsoft.Quantum.Sdk/0.28.302812">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-  </PropertyGroup>
-</Project>
-```
-@LIA.eval(`["Program.qs", "project.csproj"]`, `dotnet build -nologo`, `dotnet run`)
-@end
+@LIA.qsharp:            @LIA.eval(`["main.qs"]`, `none`, `qsharp main.qs`)
 
 @LIA.eval:  @LIA.eval_(false,`@0`,@1,@2,@3)
 
@@ -786,7 +776,7 @@ Console.WriteLine("Hello, World!");
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -1013,7 +1003,7 @@ printfn "Hello from F#"
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
 
   <ItemGroup>
@@ -1711,7 +1701,7 @@ plt.savefig('temp.png')
 
 ### Q# : `@LIA.qsharp`
 
-Q# is a domain-specific programming language developed by Microsoft for quantum computing. It is designed to express quantum algorithms, operations, and simulations in a high-level, expressive manner. Q# provides a rich set of features for developing quantum programs, including quantum data types, quantum operations, and quantum simulators. It is integrated with the Microsoft Quantum Development Kit, which includes a quantum simulator and tools for developing, testing, and debugging quantum programs. The backend here uses the Q# compiler to compile Q# code, ensuring compatibility with quantum hardware and simulators.
+Q# is a domain-specific programming language developed by Microsoft for quantum computing. It is designed to express quantum algorithms, operations, and simulations in a high-level, expressive manner. Q# provides a rich set of features for developing quantum programs, including quantum data types, quantum operations, and quantum simulators. It is integrated with the Microsoft Quantum Development Kit, which includes a quantum simulator and tools for developing, testing, and debugging quantum programs. The backend here runs your code with the Q# compiler and simulator of the current Quantum Development Kit (QDK). The operation that is run is the one marked with `@EntryPoint()`, otherwise the one named `Main`, otherwise the only operation without parameters. If it returns a value, the value is printed.
 
 For more information, you can visit the [Q# programming language Wikipedia page](https://en.wikipedia.org/wiki/Q_Sharp).
 
@@ -1726,7 +1716,22 @@ namespace HelloWorld {
     }
 }
 ```
-@LIA.eval(`["HelloWorld.qs"]`, `dotnet build`, `dotnet run`)
+@LIA.qsharp
+
+Qubits are simulated on the server. This example entangles two qubits and measures them:
+
+```qsharp
+import Std.Diagnostics.*;
+
+operation Main() : Result[] {
+    use qubits = Qubit[2];
+    H(qubits[0]);
+    CNOT(qubits[0], qubits[1]);
+    DumpMachine();
+    return MResetEachZ(qubits);
+}
+```
+@LIA.qsharp
 
 ### R : `@LIA.r`
 
@@ -2461,7 +2466,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -2475,7 +2480,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.fs" />
@@ -2485,17 +2490,7 @@ window.CodeRunner.init("wss://ancient-hollows-41316.herokuapp.com/")
 @LIA.eval(`["Program.fs", "project.fsproj"]`, `dotnet build -nologo`, `dotnet run`)
 @end
 
-@LIA.qsharp
-```xml    -project.csproj
-<Project Sdk="Microsoft.Quantum.Sdk/0.28.302812">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-  </PropertyGroup>
-</Project>
-```
-@LIA.eval(`["Program.qs", "project.csproj"]`, `dotnet build -nologo`, `dotnet run`)
-@end
+@LIA.qsharp:            @LIA.eval(`["main.qs"]`, `none`, `qsharp main.qs`)
 
 @LIA.eval:  @LIA.eval_(false,`@0`,@1,@2,@3)
 

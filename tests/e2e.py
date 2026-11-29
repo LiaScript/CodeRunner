@@ -80,12 +80,45 @@ hello("nasm (compile with &&)", [["main.asm", 'global _start\nsection .text\n_st
       "nasm -felf64 main.asm && ld main.o", "./a.out", "nasm ok")
 hello("nim", [["main.nim", 'import strutils\necho "nim ", "x".repeat(3)']], "nim c main.nim", "./main", "nim xxx")
 hello("python2", [["main.py", 'print "python2 ok"']], "python2.7 -m compileall .", "python2.7 main.pyc", "python2 ok")
-hello("dotnet c#", [["Program.cs", 'Console.WriteLine("dotnet ok");'],
-                    ["project.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>']],
-      "dotnet build -nologo", "dotnet run", "dotnet ok")
-hello("dotnet f#", [["Program.fs", 'printfn "fsharp ok"'],
-                    ["project.fsproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>']],
-      "dotnet build -nologo", "dotnet run", "fsharp ok")
+# net8.0 is what courses with an older copy of the template still send
+for framework in ("net10.0", "net8.0"):
+    hello("dotnet c# " + framework, [["Program.cs", 'Console.WriteLine("dotnet ok");'],
+                                     ["project.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>' % framework]],
+          "dotnet build -nologo", "dotnet run", "dotnet ok")
+    hello("dotnet f# " + framework, [["Program.fs", 'printfn "fsharp ok"'],
+                                     ["project.fsproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>' % framework]],
+          "dotnet build -nologo", "dotnet run", "fsharp ok")
+hello("q#", [["main.qs", 'operation Main() : Int {\n    Message("qsharp ok");\n    return 6 * 7;\n}']],
+      "none", "qsharp main.qs", "qsharp ok")
+
+
+
+def shell(name, files, exec_cmd, line, expect):
+    '''Start an interactive program, send one line to it and wait for the answer.'''
+    ws = create_connection(URL, timeout=20)
+    uid = uuid.uuid4().hex
+    ws.send(json.dumps({"uid": uid, "data": files}))
+    ws.recv()
+    ws.send(json.dumps({"uid": uid, "exec": exec_cmd, "filter": None}))
+    out, sent = "", False
+    try:
+        while expect not in out:
+            msg = json.loads(ws.recv())
+            if msg["service"] == "stop":
+                break
+            out += msg.get("data", "")
+            if not sent and "started" in out:
+                ws.send(json.dumps({"uid": uid, "stdin": line + "\n"}))
+                sent = True
+    except Exception:
+        pass
+    ws.close()
+    check(name, expect in out, out[-600:])
+
+
+# Interactive shells: the file prints "started", then the shell has to answer the input
+shell("python3 shell", [["main.py", 'print("started")']], "python3 -i main.py", "print(6 * 7)", "42")
+shell("ruby shell", [["main.rb", 'puts "started"']], "irb --nomultiline -r ./main.rb", "puts 6 * 7", "42")
 
 # Generic compile path and interpreters
 hello("kotlin", [["main.kt", 'fun main() { println("kotlin ok") }']],

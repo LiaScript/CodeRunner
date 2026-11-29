@@ -62,13 +62,22 @@ Sandboxing, in `compiler/helper.py`: `exec` runs under `prefix` (`firejail --net
 ## Adding or fixing a language
 
 This usually touches three places:
-1. `Dockerfile`: install the toolchain (apt list, or a dedicated `RUN` block for tools not packaged on Ubuntu 22.04).
+1. `Dockerfile`: install the toolchain (apt list, or a dedicated `RUN` block for tools not packaged on Ubuntu 26.04).
 2. `README.md` header: add the `@LIA.<lang>` shortcut, which is `@LIA.eval(\`["file"]\`, \`compile cmd\`, \`run cmd\`)`. Add an `_withShell` variant for REPLs. Also add a `### Lang : \`@LIA.<lang>\`` example section under "Languages", and mirror the header change in the "Implementation" section.
 3. Optionally `compiler/<lang>.py` + a dispatch branch for error parsing.
 
 ## Toolchains and Heroku
 
 Heroku runs the container as a non-root user with `HOME=/coderunner`. Install toolchains outside of `/root` (in `/opt` or `/usr/local/bin`) and keep caches and package repositories out of `$HOME`, or they are missing or downloaded again on every run. See the Julia, Nim, Clojure (`CLJ_CONFIG`, `:mvn/local-repo`), .NET (`NUGET_PACKAGES`) and Gleam blocks in the `Dockerfile`. Toolchains not from apt are pinned with an `ARG …_VERSION`.
+
+The image is based on Ubuntu 26.04 (GCC 15, Python 3.14, OpenJDK 25, .NET 10):
+
+- Python 2.7 and GNU Smalltalk no longer exist there. They are installed from the 22.04 and 24.04 archives, which `/etc/apt/preferences.d/older` pins below 26.04, so nothing else comes from them.
+- GCC 15 defaults to C23 and turns loose pointer types into errors. Old C code built from source (Io) needs `-std=gnu17 -fpermissive`.
+- pip needs `PIP_BREAK_SYSTEM_PACKAGES` and `PIP_IGNORE_INSTALLED`, because apt owns the system Python packages.
+- Courses with an older copy of the template still send `net8.0` projects. The warm-up restores that targeting pack too, and `DOTNET_ROLL_FORWARD=LatestMajor` runs them on .NET 10.
+- Q# runs through `tools/qsharp` (Python package `qdk`); the dotnet based Q# SDK is discontinued.
+- A running program's terminal answers no queries. `PYTHON_BASIC_REPL` and `IRBRC` keep `python3 -i` and `irb` usable; test new REPLs with `shell(...)` in `tests/e2e.py`.
 
 ## Deployment
 

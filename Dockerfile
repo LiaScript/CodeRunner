@@ -1,8 +1,14 @@
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 
-ENV DEBIAN_FRONTEND=noninteractive
+# pip may install into the system Python (PEP 668), this image has no other use for it
+ENV DEBIAN_FRONTEND=noninteractive PIP_BREAK_SYSTEM_PACKAGES=1
 
-RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.list && \
+# Python 2.7 and GNU Smalltalk are no longer part of Ubuntu 26.04. They come from
+# the archives of 22.04 and 24.04; the low pin priority keeps all other packages on 26.04.
+RUN printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble noble-updates jammy jammy-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: noble-security jammy-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        > /etc/apt/sources.list.d/older.sources && \
+    printf 'Package: *\nPin: release n=noble*\nPin-Priority: 100\n\nPackage: *\nPin: release n=jammy*\nPin-Priority: 90\n' \
+        > /etc/apt/preferences.d/older && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
     firejail \
@@ -17,12 +23,7 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     python3-dev \
     pkg-config \
     build-essential \
-    # C/C++
-    gcc-12 \
-    gcc-12-base \
-    g++-12 \
-    libstdc++-12-dev \
-    # Python
+    # Python 2 (from 22.04)
     python2.7 \
     # Python3
     python3 \
@@ -32,16 +33,17 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     libcairo2-dev \
     libpango1.0-dev \
     # MONO
-    mono-complete \
-    mono-mcs \
+    mono-devel \
+    # Java (OpenJDK 25)
+    default-jdk-headless \
     # GO
     golang-go \
     # RUST
     rustc \
     # Haskell
     ghc \
-    # .NET 8
-    dotnet8 apt-transport-https \
+    # .NET 10
+    dotnet10 apt-transport-https \
     # Perl
     perl \
     # Ruby
@@ -49,7 +51,7 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     # Assembly
     nasm \
     # ADA
-    gnat-12 \
+    gnat \
     # Elixir
     erlang-dev elixir \
     # Latex
@@ -81,7 +83,7 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     ocaml \
     # Scheme
     guile-3.0 \
-    # Smalltalk
+    # Smalltalk (from 24.04)
     gnu-smalltalk \
     # Groovy
     groovy \
@@ -122,7 +124,7 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     haxe \
     # Modula-2
     gm2 \
-    libgm2-12-dev \
+    libgm2-15-dev \
     # Objective-C
     gobjc \
     # Objective-C++
@@ -130,7 +132,8 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     # Basic
     bwbasic \
     # Inform
-    inform \
+    inform6-compiler \
+    inform6-library \
     frotz \
     ncurses-bin \
     musl \
@@ -143,13 +146,6 @@ RUN sed -i 's/main$/main contrib non-free non-free-firmware/' /etc/apt/sources.l
     rm -rf /var/lib/apt/lists/*
 
 ##################################################################################
-### JAVA
-#RUN apt-get install -y default-jdk
-ARG JDK_VERSION=25.0.5.1
-RUN curl -fO https://download.oracle.com/java/25/archive/jdk-${JDK_VERSION}_linux-x64_bin.deb \
-    && dpkg -i jdk-${JDK_VERSION}_linux-x64_bin.deb \
-    && rm jdk-${JDK_VERSION}_linux-x64_bin.deb
-
 ### Julia
 # Plain release tarball in /opt: launchers like juliaup look in $HOME, which is not /root
 # on Heroku (non-root user).
@@ -186,6 +182,8 @@ RUN git init v && \
     rm -rf .git vc
 
 ### Python3
+# pip cannot replace Python packages that apt installed, so it installs its own copy next to them
+ENV PIP_IGNORE_INSTALLED=1
 # Install the latest version of meson
 RUN pip3 install --no-cache-dir --upgrade meson \
     && pip3 install --no-cache-dir \
@@ -199,7 +197,9 @@ RUN pip3 install --no-cache-dir --upgrade meson \
     pyyaml \
     pycairo \
     manim \
-    mistralai
+    mistralai \
+    # Q#, run by tools/qsharp
+    qdk
 
 ### Clojure
 # Config and Maven repository outside of $HOME, otherwise every run downloads the jars again.
@@ -215,9 +215,9 @@ RUN mkdir -p /opt/clojure \
     && chmod -R a+rwX /opt/clojure /opt/m2
 
 ### APL
-RUN curl -O https://www.dyalog.com/uploads/php/download.dyalog.com/download.php?file=19.0/linux_64_19.0.50027_unicode.x86_64.deb \
-    && dpkg -i linux_64_19.0.50027_unicode.x86_64.deb \
-    && rm linux_64_19.0.50027_unicode.x86_64.deb \
+RUN curl -fL -o dyalog.deb "https://www.dyalog.com/uploads/php/download.dyalog.com/download.php?file=19.0/linux_64_19.0.50027_unicode.x86_64.deb" \
+    && dpkg -i dyalog.deb \
+    && rm dyalog.deb \
     && cd /opt/mdyalog/19.0/64/unicode \
     && rm -rf libcef.so libGLESv2.so libEGL.so libvk_swiftshader.so help locales RIDEapp
 
@@ -226,7 +226,6 @@ RUN curl -O https://www.dyalog.com/uploads/php/download.dyalog.com/download.php?
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     libffi-dev \
-    libpcre3-dev \
     libxml2-dev \
     libssl-dev \
     zlib1g-dev && \
@@ -238,7 +237,8 @@ RUN git clone --recurse-submodules --branch native https://github.com/IoLanguage
     cd io && \
     mkdir build && \
     cd build && \
-    cmake .. -DCMAKE_BUILD_TYPE=Release && \
+    # GCC 15 defaults to C23 and rejects the loose pointer types of this code base
+    cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-std=gnu17 -fpermissive" && \
     make -j"$(nproc)" && \
     make install && \
     cd ../.. && \
@@ -264,7 +264,7 @@ RUN curl https://raw.githubusercontent.com/technomancy/leiningen/stable/bin/lein
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    libobjc-12-dev \
+    libobjc-15-dev \
     gnustep \
     gnustep-devel \
     libgnustep-base-dev \
@@ -287,22 +287,28 @@ RUN curl -fL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VE
 # NuGet packages outside of $HOME and restored once, so a build needs no network.
 # NuGetAudit (an MSBuild property set from the environment) is off, otherwise every
 # restore fetches the vulnerability database from nuget.org.
-# The projects match the @LIA.dotnet and @LIA.fsharp templates in README.md.
-ENV NUGET_PACKAGES=/opt/nuget NuGetAudit=false DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-RUN mkdir -p /tmp/cs /tmp/fs \
-    && cd /tmp/cs \
-    && printf 'Console.WriteLine("warm-up");\n' > Program.cs \
-    && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>\n' > project.csproj \
-    && dotnet build -nologo \
-    && cd /tmp/fs \
-    && printf 'printfn "warm-up"\n' > Program.fs \
-    && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>\n' > project.fsproj \
-    && dotnet build -nologo \
-    && cd / && rm -rf /tmp/cs /tmp/fs /root/.dotnet /root/.local/share/NuGet \
+# The projects match the @LIA.dotnet and @LIA.fsharp templates in README.md (net10.0).
+# Older courses still send net8.0 projects: their targeting pack is restored as well, and
+# DOTNET_ROLL_FORWARD lets them run on the installed .NET 10 runtime.
+ENV NUGET_PACKAGES=/opt/nuget NuGetAudit=false DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+    DOTNET_ROLL_FORWARD=LatestMajor
+RUN for framework in net10.0 net8.0; do \
+        mkdir -p /tmp/cs /tmp/fs \
+        && cd /tmp/cs \
+        && printf 'Console.WriteLine("warm-up");\n' > Program.cs \
+        && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>\n' "$framework" > project.csproj \
+        && dotnet build -nologo \
+        && cd /tmp/fs \
+        && printf 'printfn "warm-up"\n' > Program.fs \
+        && printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>%s</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>\n' "$framework" > project.fsproj \
+        && dotnet build -nologo \
+        && cd / && rm -rf /tmp/cs /tmp/fs \
+        || exit 1; \
+    done \
+    && rm -rf /root/.dotnet /root/.local/share/NuGet \
     && chmod -R a+rwX /opt/nuget
 
 ### Gleam (JavaScript target, executed with Bun)
-# Ubuntu 22.04 ships Erlang/OTP 24 and Node.js 12, both too old for current Gleam.
 # Bun is a single binary with its own name, so it does not touch the system node
 # or erlang that other languages (Elixir, NodeJS, Solidity) depend on.
 # Binaries go to /usr/local/bin, because firejail --private hides /root.
@@ -333,7 +339,8 @@ RUN mkdir -p /opt/gleam-template/src && cd /opt/gleam-template \
 COPY . /coderunner
 WORKDIR "/coderunner"
 
-RUN pip3 install --no-cache-dir -r requirements.txt
+RUN pip3 install --no-cache-dir -r requirements.txt \
+    && install -m 755 tools/qsharp /usr/local/bin/qsharp
 
 # served by the `versions` websocket service, see versions.py
 RUN python3 versions.py > versions.json
@@ -352,6 +359,11 @@ RUN firejail || true
 RUN firejail || true
 RUN firejail || true
 RUN firejail || true
+
+# The terminal of a running program answers no queries. Without these settings `python3 -i`
+# prints a warning, and irb (Ruby 3.3) waits forever for the cursor position.
+ENV PYTHON_BASIC_REPL=1 IRBRC=/etc/irbrc
+RUN echo 'IRB.conf[:USE_SINGLELINE] = false' > /etc/irbrc
 
 # Modula 2 requirement
 ENV GM2PATH=/usr/share/gm2
