@@ -9,30 +9,38 @@ jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
 
+    env:
+      HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+      HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+
     steps:
       - name: Install Heroku CLI
         run: |
           npm install -g heroku
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      # exposes the GitHub cache to `docker buildx build --cache-from/--cache-to type=gha`
+      - name: Expose GitHub runtime for the build cache
+        uses: crazy-max/ghaction-github-runtime@v3
 
       - name: Login to Heroku Container Registry
-        env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
         run: heroku container:login
 
-      - name: Build and push Docker image
-        env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
-        # Heroku's registry rejects OCI indexes and attestations, which newer Docker pushes by default
+      # Heroku's registry rejects OCI indexes and attestations, which newer Docker pushes by default
+      - name: Build Docker image
         run: |
           docker buildx build --provenance=false --sbom=false \
-            --output type=image,name=registry.heroku.com/$HEROKU_APP_NAME/web,push=true,oci-mediatypes=false .
+            --cache-from type=gha \
+            --cache-to type=gha,mode=min,ignore-error=true \
+            --output type=image,name=registry.heroku.com/$HEROKU_APP_NAME/web,push=false,oci-mediatypes=false .
+
+      - name: Test Docker image
+        run: tests/run.sh registry.heroku.com/$HEROKU_APP_NAME/web
+
+      - name: Push Docker image
+        run: docker push registry.heroku.com/$HEROKU_APP_NAME/web
 
       - name: Release to Heroku
-        env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
         run: heroku container:release web -a $HEROKU_APP_NAME

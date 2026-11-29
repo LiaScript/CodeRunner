@@ -1,0 +1,128 @@
+'''
+End-to-end tests against a running CodeRunner, using the same message flow as the
+@LIA.eval macro in README.md: data -> compile -> exec.
+
+    python3 tests/e2e.py ws://localhost:4000/
+
+Needs `websocket-client`. tests/run.sh runs this against a Docker image, as a non-root
+user with HOME=/coderunner, like Heroku does.
+'''
+
+import json
+import sys
+import uuid
+
+from websocket import create_connection
+
+URL = sys.argv[1] if len(sys.argv) > 1 else "ws://localhost:4000/"
+
+
+def case(files, compile_cmd, exec_cmd, timeout=180):
+    ws = create_connection(URL, timeout=timeout)
+    uid = uuid.uuid4().hex
+    ws.send(json.dumps({"uid": uid, "data": files}))
+    assert json.loads(ws.recv())["service"] == "data"
+    ws.send(json.dumps({"uid": uid, "compile": compile_cmd}))
+    comp = json.loads(ws.recv())
+    out, stop = "", None
+    if comp["ok"]:
+        ws.send(json.dumps({"uid": uid, "exec": exec_cmd, "filter": None}))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg["service"] == "stdout":
+                out += msg["data"]
+            elif msg["service"] == "stop":
+                stop = msg
+                break
+    ws.close()
+    return comp, out, stop
+
+
+fails = []
+
+
+def check(name, cond, info):
+    print(("PASS " if cond else "FAIL ") + name, flush=True)
+    if not cond:
+        print("   ", json.dumps(info)[:1500])
+        fails.append(name)
+
+
+def hello(name, files, compile_cmd, exec_cmd, expect, forbid=None):
+    '''Compile and run, the output has to contain `expect` and must not contain `forbid`.'''
+    comp, out, _ = case(files, compile_cmd, exec_cmd)
+    check(name, comp["ok"] and expect in out and not (forbid and forbid in out), [comp, out[-1500:]])
+
+
+# Compilers with their own error parsing (compiler/*.py), all run in the sandbox now
+hello("c", [["main.c", '#include <stdio.h>\nint main(void){ printf("c ok\\n"); return 0; }']],
+      "gcc -Wall main.c -o a.out", "./a.out", "c ok")
+hello("cpp", [["main.cpp", '#include <iostream>\nint main(){ std::cout << "cpp ok" << std::endl; }']],
+      "g++ main.cpp -o a.out", "./a.out", "cpp ok")
+hello("zig", [["main.zig", 'const std = @import("std");\npub fn main() void { std.debug.print("zig ok\\n", .{}); }']],
+      "zig build-exe ./main.zig -O ReleaseSmall", "./main", "zig ok")
+hello("v", [["main.v", "import math\nfn main() {\n  println('v ${math.sqrt(16)}')\n}"]],
+      "v main.v", "./main", "v 4")
+hello("rust", [["main.rs", 'fn main() { println!("rust ok"); }']], "rustc main.rs", "./main", "rust ok")
+hello("go", [["main.go", 'package main\nimport "fmt"\nfunc main() { fmt.Println("go ok") }']],
+      "go build main.go", "./main", "go ok")
+hello("haskell", [["main.hs", 'main = putStrLn "haskell ok"']], "ghc main.hs -o main", "./main", "haskell ok")
+hello("java", [["Main.java", 'public class Main { public static void main(String[] a) { System.out.println("java ok"); } }']],
+      "javac Main.java", "java Main", "java ok")
+hello("cobol", [["main.cob", 'IDENTIFICATION DIVISION.\nPROGRAM-ID. MAIN.\nPROCEDURE DIVISION.\n    DISPLAY "cobol ok".\n    STOP RUN.']],
+      "cobc -x --free main.cob", "./main", "cobol ok")
+hello("ada", [["main.ada", 'with Ada.Text_IO;\nprocedure Main is\nbegin\n   Ada.Text_IO.Put_Line ("ada ok");\nend Main;']],
+      "gnatmake main.ada", "./main", "ada ok")
+hello("perl",[["main.pl", 'print "perl ok\\n";']], "perl -c main.pl", "perl main.pl", "perl ok")
+hello("mono", [["main.cs", 'class P { static void Main() { System.Console.WriteLine("mono ok"); } }']],
+      "mcs main.cs", "mono main.exe", "mono ok")
+hello("nasm (compile with &&)", [["main.asm", 'global _start\nsection .text\n_start:\n  mov rax, 1\n  mov rdi, 1\n  mov rsi, msg\n  mov rdx, 8\n  syscall\n  mov rax, 60\n  xor rdi, rdi\n  syscall\nsection .data\nmsg: db "nasm ok", 10']],
+      "nasm -felf64 main.asm && ld main.o", "./a.out", "nasm ok")
+hello("nim", [["main.nim", 'import strutils\necho "nim ", "x".repeat(3)']], "nim c main.nim", "./main", "nim xxx")
+hello("python2", [["main.py", 'print "python2 ok"']], "python2.7 -m compileall .", "python2.7 main.pyc", "python2 ok")
+hello("dotnet c#", [["Program.cs", 'Console.WriteLine("dotnet ok");'],
+                    ["project.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>']],
+      "dotnet build -nologo", "dotnet run", "dotnet ok")
+hello("dotnet f#", [["Program.fs", 'printfn "fsharp ok"'],
+                    ["project.fsproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include="Program.fs" /></ItemGroup></Project>']],
+      "dotnet build -nologo", "dotnet run", "fsharp ok")
+
+# Generic compile path and interpreters
+hello("kotlin", [["main.kt", 'fun main() { println("kotlin ok") }']],
+      "kotlinc main.kt -include-runtime -d main.jar", "java -jar main.jar", "kotlin ok")
+hello("julia (no re-install)", [["main.jl", 'println("julia ", 1 + 2)']], "none", "julia main.jl", "julia 3", forbid="Installing")
+hello("clojure (no download)", [["main.clj", '(println "clojure ok")']], "none", "clojure -M main.clj", "clojure ok", forbid="Downloading")
+hello("elixir", [["main.exs", 'IO.puts "elixir ok"']], "none", "elixir main.exs", "elixir ok")
+hello("apl", [["main.apl", "⎕←+/⍳10\n"]], "none", "dyalog -script main.apl", "55")
+hello("python opencv (contrib)", [["main.py", "import cv2\nprint('cv2', hasattr(cv2, 'xfeatures2d'))"]],
+      "none", "python3 main.py", "cv2 True")
+
+pascal = "program p;\nuses SysUtils, Classes, StrUtils, Math;\nvar L: TStringList;\nbegin\n  L := TStringList.Create;\n  L.Add('pas');\n  WriteLn(Format('%s %d', [L[0], Round(Power(2, 3))]));\n  L.Free;\nend."
+hello("pascal/delphi", [["main.pas", pascal]], "fpc main.pas", "./main", "pas 8")
+hello("pascal fcl/net/db units", [["main.pas", "{$mode delphi}\nprogram p;\nuses fphttpclient, sqldb, fpjson;\nbegin\n  WriteLn('units ok');\nend."]],
+      "fpc main.pas", "./main", "units ok")
+
+# Gleam (PR #5) and per-file problem lists (PR #4)
+G = ("gleam build --no-print-progress", "gleam run --no-print-progress")
+hello("gleam", [["src/main.gleam", 'import gleam/io\nimport greeting\npub fn main() {\n  io.println(greeting.hello("Gleam"))\n}'],
+                ["src/greeting.gleam", 'pub fn hello(n: String) -> String {\n  "Hello, " <> n <> "!"\n}']], *G, "Hello, Gleam!")
+
+c, o, _ = case([["src/main.gleam", 'import gleam/io\nimport greeting\npub fn main() {\n  io.println(greeting.hello("x"))\n}'],
+                ["src/greeting.gleam", 'pub fn hello(n: String) -> String {\n  1\n}']], *G)
+check("gleam error annotated in its own file",
+      not c["ok"] and len(c["problems"]) == 2 and c["problems"][0] == []
+      and any(p["type"] == "error" and p["row"] == 1 for p in c["problems"][1]), c)
+
+c, o, _ = case([["main.c", '#include "b.h"\nint main(void){ int unused; return f(); }'],
+                ["b.h", 'int f(void){ return x; }']], "gcc -Wall main.c -o a.out", "./a.out")
+check("c problems per file", not c["ok"] and len(c["problems"]) == 2
+      and all(p["type"] == "warning" for p in c["problems"][0])
+      and any(p["type"] == "error" for p in c["problems"][1]), c)
+
+# Manim with LaTeX (PR #3)
+manim = 'from manim import *\nclass S(Scene):\n    def construct(self):\n        self.add(MathTex(r"\\int_0^1 x^2\\,dx"))\n'
+c, o, s = case([["main.py", manim]], "none", "manim -ql -s --format png main.py S", timeout=300)
+check("manim MathTex", s and not s.get("error") and "rror" not in o[-500:], o[-1500:])
+
+print("\nFAILED:", fails if fails else "none")
+sys.exit(1 if fails else 0)
