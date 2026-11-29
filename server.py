@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import tempfile
+import time
 import json
 import logging
 import socket
@@ -17,6 +18,7 @@ from websocket_server import WebsocketServer, WebSocketHandler
 import pexpect
 import compiler
 import versions
+from scheduler import Scheduler
 from compiler.helper import run_command, prefix, sandboxed, escape_ansi
 import fnmatch
 from socketserver import TCPServer
@@ -34,6 +36,34 @@ MAX_MESSAGE_SIZE = 4 * 1024 * 1024
 
 # Output of one run, a program in an endless print loop is stopped at this size.
 MAX_OUTPUT_SIZE = 2 * 1024 * 1024
+
+
+def default_max_runs() -> int:
+    '''
+    Runs the server can carry at once: about 128 MB each and two per CPU,
+    which gives 4 on a dyno with 512 MB.
+    '''
+
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+    for name in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(name, encoding="utf8") as file:
+                memory = min(memory, int(file.read()))
+        except (OSError, ValueError):  # not this cgroup version, or "max"
+            pass
+
+    return max(2, min(memory // (128 * 2**20), 2 * (os.cpu_count() or 1)))
+
+
+# Runs (compile and execution) at once on the whole server and per client; further runs
+# wait in a fair queue, see scheduler.py. While runs wait, a run without input or output
+# for IDLE_LIMIT seconds is stopped. A client may have MAX_PROJECTS_PER_CLIENT runs,
+# running or waiting.
+MAX_RUNS = int(os.environ.get("CODERUNNER_MAX_RUNS") or default_max_runs())
+MAX_RUNS_PER_CLIENT = 2
+MAX_PROJECTS_PER_CLIENT = 20
+IDLE_LIMIT = float(os.environ.get("CODERUNNER_IDLE_LIMIT") or 30)
 
 
 def kill_processes_in(directory: str) -> None:
@@ -190,6 +220,7 @@ class Process:
         self.budget = MAX_TOTAL_SIZE
         self.skipped: List[str] = []
         self.output = 0
+        self.destroyed = False
 
         try:
             self.process = pexpect.spawn(cmd, cwd=current_directory, echo=False, encoding="utf-8")
@@ -204,6 +235,8 @@ class Process:
         '''
         Try to terminate the process immediately.
         '''
+        self.destroyed = True
+
         try:
             self.process.terminate(force=True)
         except Exception as _:
@@ -264,11 +297,11 @@ class Process:
             except Exception as _:
                 pass
 
-        try:
-            self.process.close()
-        except Exception as _:
-            # destroyed in the meantime by a stop or a disconnect, nothing left to report
+        if self.destroyed:
+            # by a stop, an eviction or a disconnect, which have already told the client
             return
+
+        self.process.close()
 
         images, videos, files = self.list_images(), self.list_videos(), self.filter_files()
 
@@ -395,10 +428,17 @@ class Project:
     that send stdout messages and receives stdin inputs.
     '''
 
-    def __init__(self, uid: str):
+    def __init__(self, uid: str, client):
         self.uid: str = uid
         self.dir: str = tempfile.mkdtemp()
         self.filenames: List[str] = []
+
+        # for the scheduler
+        self.client = client
+        self.client_id = client["id"]
+        self.pending: list = []
+        self.busy: bool = False
+        self.active: float = time.time()
 
         self.process: Process | None = None
         self.thread: Thread | None = None
@@ -557,8 +597,10 @@ def client_left(client, _):
 
     # delete all associated files and kill all running processes
     try:
-        for project in list(client["project"].values()):
-            project.destroy()
+        for uid in list(client["project"]):
+            remove_project(client, uid)
+
+        scheduler.forget(client["id"])
     except Exception as err:
         logging.warning("client left with => %s", err)
 
@@ -572,7 +614,113 @@ def remove_project(client, uid) -> None:
     project = client["project"].pop(uid, None)
 
     if project:
-        project.destroy()
+        try:
+            project.destroy()
+        finally:
+            scheduler.release(project)
+
+
+def evict(project) -> None:
+    '''
+    Called by the scheduler: the project held a slot without activity while others wait.
+    '''
+
+    try:
+        server.send_message(project.client, json.dumps(
+            {"ok": False, "service": "stop", "uid": project.uid,
+             "error": "Stopped after %d seconds without input or output, because other runs are waiting." % IDLE_LIMIT}))
+    finally:
+        remove_project(project.client, project.uid)
+
+
+scheduler = Scheduler(MAX_RUNS, MAX_RUNS_PER_CLIENT, IDLE_LIMIT, evict)
+
+
+def report(client, uid, error) -> None:
+    '''Send an error back as a `stop`, which the client shows and which ends the run.'''
+
+    logging.warning("message of client %s failed: %s", client["id"], error)
+
+    try:
+        server.send_message(client, json.dumps(
+            {"ok": False, "service": "stop", "uid": uid, "error": "CodeRunner: " + str(error)}))
+    finally:
+        remove_project(client, uid)
+
+
+def work(client, message) -> None:
+    '''
+    The part of a message that needs a slot of the scheduler: compile, run and exec.
+    It runs in the thread of the connection, or in a thread of its own if it had to wait.
+    '''
+
+    try:
+        project = client["project"].get(message["uid"])
+
+        if project is None:
+            return  # stopped or disconnected while it waited
+
+        if "compile" in message:
+            project.busy = True
+
+            try:
+                response = project.compile(message["compile"])
+            finally:
+                project.busy = False
+                project.active = time.time()
+
+            response["service"] = "compile"
+            server.send_message(client, json.dumps(response))
+
+            if not response["ok"]:
+                # the client ends the run after a failed compilation
+                remove_project(client, message["uid"])
+                return
+
+        if "run" in message:
+            project.busy = True
+
+            try:
+                response = project.run(message["run"])
+            finally:
+                project.busy = False
+                project.active = time.time()
+
+            response["service"] = "run"
+            server.send_message(client, json.dumps(response))
+
+        if "exec" in message:
+            def stdout(data):
+                project.active = time.time()
+                server.send_message(client, json.dumps(
+                    {"ok": True,
+                     "service": "stdout",
+                     "uid": message["uid"],
+                     "data": escape_ansi(data)}))
+
+            def stop(error_message: str | None = None, images=[], videos=[], files=[]):
+                resp = {"ok": True, "service": "stop", "uid": message["uid"]}
+
+                if error_message:
+                    resp["error"] = error_message
+
+                if len(images) > 0:
+                    resp["images"] = images
+
+                if len(videos) > 0:
+                    resp["videos"] = videos
+
+                if len(files) > 0:
+                    resp["files"] = files
+
+                try:
+                    server.send_message(client, json.dumps(resp))
+                finally:
+                    remove_project(client, message["uid"])
+
+            project.exec(message["exec"], message.get("filter"), stdout, stop)
+    except Exception as error:
+        report(client, message["uid"], error)
 
 
 # Called when a client sends a message
@@ -632,7 +780,10 @@ def message_received(client, _, message) -> None:
                 server.send_message(client, json.dumps({"ok": True, "service": "stop", "uid": message["uid"]}))
             return
 
-        client["project"][message["uid"]] = Project(message["uid"])
+        if len(client["project"]) >= MAX_PROJECTS_PER_CLIENT:
+            raise ValueError("too many runs at once, at most %d per connection" % MAX_PROJECTS_PER_CLIENT)
+
+        client["project"][message["uid"]] = Project(message["uid"], client)
 
     if "data" in message:
         logging.debug("Client(%d) => %s", client['id'], message["data"])
@@ -640,55 +791,24 @@ def message_received(client, _, message) -> None:
         response = {"ok": True, "uid": message["uid"], "service": "data"}
         server.send_message(client, json.dumps(response))
 
-    if "compile" in message:
-        response = client["project"][message["uid"]].compile(message["compile"])
-        response["service"] = "compile"
-        server.send_message(client, json.dumps(response))
+    if any(key in message for key in ("compile", "run", "exec")):
+        project = client["project"][message["uid"]]
+        queue = scheduler.queue_length(project)
 
-        if not response["ok"]:
-            # the client ends the run after a failed compilation
-            remove_project(client, message["uid"])
-            return
-
-    if "run" in message:
-        response = client["project"][message["uid"]].run(message["run"])
-        response["service"] = "run"
-        server.send_message(client, json.dumps(response))
-
-    if "exec" in message:
-        def stdout(data):
+        if queue:
+            # sent as output, so that every version of the client shows it
             server.send_message(client, json.dumps(
-                {"ok": True,
-                 "service": "stdout",
-                 "uid": message["uid"],
-                 "data": escape_ansi(data)}))
+                {"ok": True, "service": "stdout", "uid": message["uid"],
+                 "data": "The server is busy: %d run%s waiting. Yours starts as soon as a slot is free ...\n"
+                         % (queue, " is" if queue == 1 else "s are")}))
 
-        def stop(error_message: str | None = None, images=[], videos=[], files=[]):
-            resp = {"ok": True, "service": "stop", "uid": message["uid"]}
+        scheduler.submit(project, lambda: work(client, message))
 
-            if error_message:
-                resp["error"] = error_message
-
-            if len(images) > 0:
-                resp["images"] = images
-
-            if len(videos) > 0:
-                resp["videos"] = videos
-
-            if len(files) > 0:
-                resp["files"] = files
-
-            try:
-                server.send_message(client, json.dumps(resp))
-            finally:
-                remove_project(client, message["uid"])
-
-        client["project"][message["uid"]].exec(message["exec"], message.get("filter"), stdout, stop)
-
-    if "stdin" in message:
+    if "stdin" in message and message["uid"] in client["project"]:
+        client["project"][message["uid"]].active = time.time()
         client["project"][message["uid"]].input(message["stdin"])
 
-    if "stop" in message:
+    if "stop" in message and message["uid"] in client["project"]:
         client['project'][message["uid"]].kill()
         server.send_message(client, json.dumps({"ok": True, "service": "stop", "uid": message["uid"]}))
         remove_project(client, message["uid"])
@@ -703,18 +823,13 @@ def safe_message_received(client, server_, message) -> None:
     try:
         message_received(client, server_, message)
     except Exception as error:
-        logging.warning("message of client %s failed: %s", client["id"], error)
-
         try:
             uid = json.loads(message)["uid"]
         except Exception as _:
+            logging.warning("message of client %s ignored: %s", client["id"], error)
             return
 
-        try:
-            server.send_message(client, json.dumps(
-                {"ok": False, "service": "stop", "uid": uid, "error": "CodeRunner: " + str(error)}))
-        finally:
-            remove_project(client, uid)
+        report(client, uid, error)
 
 
 if __name__ == "__main__":
@@ -753,6 +868,14 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.DEBUG)
 
-    logging.info("starting server on %s:%s", HOST, PORT)
+    def tick():
+        # time alone can make a run idle long enough to give up its slot
+        while True:
+            time.sleep(1)
+            scheduler.dispatch()
+
+    Thread(target=tick, daemon=True).start()
+
+    logging.info("starting server on %s:%s, at most %d runs at once", HOST, PORT, MAX_RUNS)
 
     server.run_forever()

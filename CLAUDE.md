@@ -21,6 +21,7 @@ docker build -t liascript/coderunner .           # full image with every languag
 docker run -p 4000:4000 -e PORT=4000 liascript/coderunner
 
 tests/run.sh liascript/coderunner                # all tests (tests/e2e.py) against an image
+python3 -m unittest tests.test_scheduler         # the queue alone, no Docker needed
 ```
 
 The Docker `CMD` passes `--port $PORT`, so `PORT` must be set. Running exec commands outside the container needs `firejail` installed, because every command is prefixed with it.
@@ -48,6 +49,15 @@ Limits and errors:
 - Removing a project calls `kill_processes_in`: it kills every process whose working directory is inside the project dir, which also catches programs that detached with `setsid` or `nohup`.
 - `safe_message_received` wraps the handler: an exception does not end the connection, it is answered as `service: "stop"` with `ok: false` and `error`, which the client shows and which ends the run.
 - `Process.read_line` waits up to 50 ms for output. Do not set that timeout to 0: the loop in `spawn()` then spins on a full core per running program.
+
+The queue (`scheduler.py`, used through `scheduler` in `server.py`):
+
+- A run needs a slot for `compile`, `run` and `exec` and keeps it until `remove_project`. At most `MAX_RUNS` runs hold a slot (default from RAM and CPUs: 4 on a 512 MB dyno, override with `CODERUNNER_MAX_RUNS`), at most `MAX_RUNS_PER_CLIENT` (2) per connection. A connection may have `MAX_PROJECTS_PER_CLIENT` (20) runs, running or waiting.
+- Free slots go to the connection that was served least recently, so one client with many queued runs does not hold up the others.
+- With a free slot the work runs in the thread of the connection, as before. A run that had to wait runs in a thread of its own (`work`), and the client gets a `stdout` message that the server is busy; it is sent as output so that old copies of the template show it.
+- While runs wait, a run without input or output for `IDLE_LIMIT` seconds (30, `CODERUNNER_IDLE_LIMIT`) is stopped with an error (`evict`). Without it a few programs waiting for input would block all slots for 300 s. A run in `compile` or `run` is `busy` and never evicted.
+- The run time limit itself is the `timeout -k 5 300` of the sandbox prefix (60 s for `dotnet run`); when it fires, the run ends and frees its slot.
+- `tests/run.sh` starts a second server with 2 slots and a 3 s idle limit for the queue tests (`QUEUE_URL`); `e2e.py` skips them against any other server.
 
 The plain string `"ping"` is a keepalive that the client sends every 15 s. Non-WebSocket HTTP requests get a `200 OK` (Heroku health check; see `NewWebSocketHandler.handshake`).
 
